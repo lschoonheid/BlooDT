@@ -150,6 +150,12 @@ Message formats are in `live/messages.py`, what the service writes in `live/serv
 RUN=lean docker compose up -d --build        # broker, database, Grafana, twin service with models/lean
 docker compose run --rm replayer 17           # replay case 17 at 30x (--speed, --until, --start)
 # Grafana: http://localhost:3000 (admin/admin), dashboard "Anaesthesia twin"; pick the case at the top
+# Clinician view: http://localhost:8090/?case=17 (status face, risk, what-if drug buttons, replay
+#   control, simulated TCI panel); dataflow page: http://localhost:8090/flow (the architecture, live rates)
+# Demo injection panel of the clinician view: scenario jumps and sensor faults (unplug BIS, flush the
+#   arterial line, delay MAP), with the sensor states that the twin receives (live/sensors.py).
+# Fake patient view: http://localhost:8090/fake?case=17 (a recorded case whose pumps you control:
+#   pump buttons or auto infusion; the twin reacts as to a real patient, see live/fake_patient.py).
 
 # or without Docker for the Python parts (a broker and InfluxDB still needed):
 uv run dte serve --run lean --host localhost --influx http://localhost:8086

@@ -25,6 +25,10 @@ Measurements written, all tagged with the case:
   2 minutes (an unexplained deviation, such as the first incision). At k = 3 about
   1.5% of decision points are flagged per signal on test patients; in the 5 min
   after incision 5% for HR, but hardly more than elsewhere for BIS and MAP.
+- status: the anaesthesia status as a state code (a face on the clinician view), the hypotension
+  badge and the patient's awake baseline, every second (see status.py)
+- sensor: the state and data age of each vital's sensor, every second (see sensors.py)
+- fault: a demo sensor fault that the replayer injects (tag fault), when it starts
 """
 
 import json
@@ -33,6 +37,7 @@ import queue
 import time
 from collections import deque
 from dataclasses import dataclass, field, replace
+from statistics import median
 
 import numpy as np
 
@@ -41,8 +46,9 @@ from ..config import Config
 from ..patients import Covariates
 from ..targets import TARGETS
 from ..verification import COMPARISONS, varvel
-from . import messages
+from . import control, messages, sensors
 from .influx import Point
+from .status import StatusTracker
 from .twin import Phases, Twin
 
 VITALS = (
@@ -65,6 +71,8 @@ REFERENCE_FRESH_S = 5  # as verification
 CHANGE_LOOKBACK_S = 120
 INTERVAL_Z = 1.96  # forecast intervals: 95% if the errors were normal
 SETTINGS = ("propofol_target", "remifentanil_target")
+SETTINGS_OF = {"propofol": "propofol_target", "remifentanil": "remifentanil_target"}  # drug -> TCI target channel
+WHATIF_TARGETS = {"map": "map_1min", "bis": "bis"}  # what-if signal -> the forecast target it continues
 
 
 @dataclass
@@ -75,6 +83,7 @@ class Case:
     pending: deque = field(default_factory=deque)  # (due t, horizon, forecasts, persistence, intervals)
     errors: dict = field(default_factory=dict)  # (signal, horizon) -> [(model, persistence)]
     pairs: dict = field(default_factory=dict)  # (expert, signal) -> [(t, reference, expert)]
+    status: StatusTracker = field(default_factory=StatusTracker)  # the face, every second
 
 
 def from_run(run: str, sink, alert_threshold: float | None = None, **kwargs) -> "TwinService":
@@ -148,6 +157,9 @@ class TwinService:
                 case.twin.phases = replace(case.twin.phases, **{payload["name"]: t})
             case "clock":
                 self.sink.write(self._tick(caseid, case, t))
+            case "fault":  # a demo fault that the replayer injects (sensors.FAULTS): a marker only
+                fields = {"duration_s": float(payload["duration_s"]), "active": True}
+                self.sink.write([Point("fault", {"case": str(caseid), "fault": payload["fault"]}, fields, payload["t"])])
 
     def _open(self, meta: dict) -> Case:
         # phases not yet announced: anaesthesia hasn't started, surgery neither
@@ -156,12 +168,61 @@ class TwinService:
         twin = Twin(self.config, self.models, covariates, meta["tracks"], phases)
         return Case(twin, meta["start"])
 
+    def close(self, caseid: int) -> bool:
+        """Forget a case without its end message (the clinician view restarts its replay); write out the buffer first."""
+        self.sink.flush()
+        return self.cases.pop(caseid, None) is not None
+
+    WHATIF_HORIZONS_S = tuple(range(30, 601, 30))  # the path on the clinician view: every 30 s up to 10 min
+
+    def whatif(self, caseid: int, drug: str, factor: float) -> dict:
+        """MAP and BIS for the next 10 min if the TCI target of `drug` changes by `factor` now.
+
+        "kept": the twin's ML forecast of the last decision (no change), between its horizons
+                (1-min MAP and BIS at 1 and 5 min; after 5 min it stays at the 5-min forecast).
+        "new":  kept plus the AnestheSIM effect of the change (steered minus kept, both through the TCI),
+                as Runner.effect does for the suggestions. The case state does not change.
+        Runs in the service loop (see serve), so it never races the replay."""
+        case = self.cases.get(caseid)
+        if case is None:
+            raise LookupError(f"case {caseid} does not run in the twin now")
+        if drug not in SETTINGS_OF:
+            raise ValueError(f"unknown drug {drug!r}")
+        runner = next((r for r in case.twin.runners if r.simulates and r.held), None)
+        if runner is None:
+            raise ValueError("no expert of this run can simulate a target change")
+        current = case.twin.buffer[-1].get(SETTINGS_OF[drug], math.nan) if case.twin.buffer else math.nan
+        if not current > 0:
+            raise ValueError(f"the {drug} pump does not run now")
+        h = self.WHATIF_HORIZONS_S
+        changed = runner.expert.scenario(runner.held, h, drug, current * factor)
+        kept = runner.expert.scenario(runner.held, h, drug, current)
+        decision = case.issued[max(case.issued)] if case.issued else {}
+        now = {s: median(case.status.recent[s]) if case.status.recent[s] else math.nan for s in WHATIF_TARGETS}
+        path = []
+        for x in h:
+            point = {"h": x, "t": case.twin.t + x}
+            for s, target in WHATIF_TARGETS.items():
+                knots = [(0, now[s])] + [(y, decision.get(f"{target}@{y}", math.nan)) for y in self.config.horizons_s]
+                knots = [(a, b) for a, b in knots if b == b]
+                base = float(np.interp(x, *zip(*knots))) if knots else math.nan
+                point[f"{s}_kept"] = base
+                point[f"{s}_new"] = base + changed[f"{s}@{x}"] - kept[f"{s}@{x}"]
+            path.append(point)
+        below = next((p["h"] for p in path if p["map_new"] < 65), None)
+        below_kept = next((p["h"] for p in path if p["map_kept"] < 65), None)
+        return {"case": caseid, "t": case.twin.t, "drug": drug, "factor": factor, "expert": runner.expert.name,
+                "target_now": current, "target_new": current * factor, "now": now, "path": path,
+                "map_below_65_at_s": below, "map_below_65_kept_at_s": below_kept}
+
     def _tick(self, caseid: int, case: Case, t: float) -> list[Point]:
         decision = case.twin.tick(t)
         row = case.twin.buffer[-1]
         at = case.start + t
         tags = {"case": str(caseid)}
         points = [Point("vitals", tags, {k: row[k] for k in VITALS if k in row}, at)]
+        points.append(Point("status", tags, case.status.update(row), at))
+        points.append(Point("sensor", tags, sensors.fields(case.twin, row, t), at))
         for runner in case.twin.runners:
             name = runner.expert.name
             fields = {s: row[f"{name}.{s}"] for s in EXPERT_SIGNALS if f"{name}.{s}" in row}
@@ -300,17 +361,50 @@ def _changed(twin: Twin, lookback_s: float) -> bool:
     return False
 
 
-def serve(service: TwinService, host: str, port: int = 1883, once: bool = False) -> None:
+def serve(service: TwinService, host: str, port: int = 1883, once: bool = False,
+          game: tuple[control.Influx, str, int, list[str], dict] | None = None) -> None:
     """Run `service` on the messages of an MQTT broker; with `once`, return after
-    the first case has ended and no case is left."""
+    the first case has ended and no case is left. With `game` = (InfluxDB, host, port,
+    replayer command, info), also serve the clinician view and the dataflow page (see control.py)."""
     import paho.mqtt.client as mqtt
 
     inbox: queue.Queue = queue.Queue()
+    replay_state: dict = {}
+    counters = control.Counters()                    # for the dataflow page (control.py)
+    if game:
+        service.sink = control.CountingSink(service.sink, counters)
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="twin-service")
-    client.on_connect = lambda c, userdata, flags, rc, props: c.subscribe(f"{messages.PREFIX}/#", qos=1)
-    client.on_message = lambda c, userdata, m: inbox.put((m.topic, m.payload))
+    client.on_connect = lambda c, userdata, flags, rc, props: c.subscribe(
+        [(f"{messages.PREFIX}/#", 1), (control.STATE_TOPIC, 1)])
+
+    def on_message(c, userdata, m):
+        parts = m.topic.split("/")
+        counters.add(counters.mqtt, "control" if parts[0] == "control" else parts[2] if len(parts) > 2 else "other")
+        if m.topic == control.STATE_TOPIC:
+            replay_state.clear()
+            replay_state.update(json.loads(m.payload or b"{}"))
+        else:
+            inbox.put((m.topic, m.payload))
+
+    client.on_message = on_message
     client.connect(host, port)
     client.loop_start()
+    if game:
+        def call(fn, timeout=10):
+            """Run fn(service) in this loop, between two messages, and return its result."""
+            reply: queue.Queue = queue.Queue()
+            inbox.put((None, (fn, reply)))
+            ok, value = reply.get(timeout=timeout)
+            if not ok:
+                raise value
+            return value
+
+        def publish(topic, payload, retain=False):  # payload None: an empty message (clears a retained one)
+            counters.add(counters.mqtt, "page")
+            return client.publish(topic, b"" if payload is None else json.dumps(payload), qos=1, retain=retain)
+
+        db, http_host, http_port, replayer, info = game
+        control.start(control.Control(db, call, publish, replay_state, replayer, info, counters=counters), http_host, http_port)
     seen = False
     flushed = time.monotonic()
     try:
@@ -319,6 +413,13 @@ def serve(service: TwinService, host: str, port: int = 1883, once: bool = False)
                 topic, payload = inbox.get(timeout=0.5)
             except queue.Empty:
                 service.sink.flush()
+                continue
+            if topic is None:  # a call from the clinician view
+                fn, reply = payload
+                try:
+                    reply.put((True, fn(service)))
+                except Exception as e:  # noqa: BLE001  (the page shows the error)
+                    reply.put((False, e))
                 continue
             service.handle(topic, messages.decode(payload))
             seen |= bool(service.cases)

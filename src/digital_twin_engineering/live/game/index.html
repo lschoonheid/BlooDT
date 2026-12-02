@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BloodDT · Anaesthesia twin · clinician view</title>
+<!--
+  The clinician view of the twin, also called the game page (served by `dte serve --game-port`, see live/control.py).
+  The engineer view is Grafana: the link "engineer view" opens its dashboard for the same case (URL from GET /api/info).
+  Plain HTML, CSS and JS, no external files: it works without internet.
+  Sections: 1 style · 2 layout · 3 state and API · 4 drawing · 5 controls · 5b simulated TCI · 5c demo injection · 6 loop
+  The panel "Demo injection" (5c) groups the scenario jumps and the demo sensor faults (live/sensors.py).
+  At /fake this page is the fake patient view (5d): a recorded case whose pumps you control (live/fake_patient.py).
+  Its drug buttons and the auto infusion send TCI targets to the fake pumps; the twin reacts as to a real patient.
+  The panel "Closed loop · SIMULATED" (5b) is only a picture of a link that does not exist: it shows what an
+  automatic TCI pump would get from the twin. No pump is connected, and nothing leaves this page.
+-->
+<style>
+/* ===================================================================== 1 style */
+:root {
+  --bg: #0b0f17; --panel: #131a26; --panel2: #1a2333; --ink: #e8eef9; --muted: #8a97ad; --rule: #263247;
+  --green: #3ddc84; --blue: #4aa3ff; --purple: #b57bff; --orange: #ff9f40; --red: #ff4d6d; --darkred: #b0153a;
+  --cyan: #2ee6f0; --pink: #ff5ccd; --yellow: #ffd84d;
+  --sim: #ffb020;   /* simulated (not real): the TCI panel here, the amber arrows on the dataflow page */
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: radial-gradient(1200px 600px at 30% -10%, #1b2540 0%, var(--bg) 60%); color: var(--ink);
+  font: 15px/1.35 system-ui, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+button { font: inherit; color: var(--ink); background: var(--panel2); border: 1px solid var(--rule); border-radius: 8px;
+  padding: 7px 10px; cursor: pointer; transition: transform .08s, box-shadow .15s, background .15s; }
+button:hover { box-shadow: 0 0 0 2px #ffffff22, 0 0 14px #4aa3ff55; }
+button:active { transform: scale(.95); }
+button:disabled { opacity: .35; cursor: not-allowed; box-shadow: none; }
+button .key { font: 600 10px/1 ui-monospace, monospace; color: var(--muted); border: 1px solid var(--rule); border-radius: 3px; padding: 1px 3px; margin-left: 4px; }
+button.on { background: #24406b; border-color: var(--blue); }
+.up { color: var(--orange); } .down { color: var(--cyan); }
+/* ===================================================================== 2 layout */
+#app { display: grid; height: 100vh; padding: 12px; gap: 10px;
+  grid-template-columns: 1fr 340px; grid-template-rows: auto auto 1fr auto; }
+.card { background: linear-gradient(180deg, var(--panel) 0%, #10161f 100%); border: 1px solid var(--rule); border-radius: 14px; padding: 10px 14px; position: relative; }
+.title { font: 700 11px/1 system-ui; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+header { grid-column: 1 / 3; display: flex; align-items: center; gap: 14px; }
+header h1 { font-size: 18px; margin: 0; letter-spacing: .04em; }
+header h1 b { color: var(--cyan); }
+.badge { font: 700 12px/1 system-ui; padding: 6px 10px; border-radius: 999px; letter-spacing: .08em; }
+.badge.live { background: #3ddc8422; color: var(--green); border: 1px solid var(--green); animation: blink 1.6s infinite; }
+.badge.rewind { background: #ffd84d22; color: var(--yellow); border: 1px solid var(--yellow); }
+.clock { margin-left: auto; font: 700 28px/1 ui-monospace, monospace; color: var(--cyan); text-shadow: 0 0 12px #2ee6f066; }
+.clock small { font-size: 12px; color: var(--muted); display: block; text-align: right; letter-spacing: .1em; }
+/* HUD */
+#hud { grid-column: 1; display: grid; grid-template-columns: 1.6fr repeat(4, 1fr) 1.5fr; gap: 10px; }
+#face { display: flex; align-items: center; gap: 14px; }
+#face .emoji { font-size: 64px; line-height: 1; filter: drop-shadow(0 0 12px var(--glow, #b57bff)); }
+#face .emoji.pop { animation: pop .6s; }
+#face .name { font: 800 24px/1.1 system-ui; }
+#face .sub { color: var(--muted); font-size: 12px; }
+.vital .v { font: 800 46px/1 ui-monospace, monospace; }
+.vital .u { color: var(--muted); font-size: 12px; }
+.vital .sensor { font: 700 12px/1.2 system-ui; color: var(--orange); }   /* a sensor that is not OK (5c) */
+#risk .bar { display: grid; grid-template-columns: repeat(20, 1fr); gap: 3px; height: 26px; margin: 4px 0 6px; position: relative; }
+#risk .bar i { border-radius: 3px; background: #ffffff12; }
+#risk .bar .mark { position: absolute; top: -6px; bottom: -6px; width: 3px; background: var(--red); box-shadow: 0 0 8px var(--red); }
+#risk .num { font: 800 30px/1 ui-monospace, monospace; }
+/* the alert is large, in the simulated TCI panel (#tci) */
+/* charts */
+#charts { grid-column: 1; display: grid; grid-template-columns: 3fr 3fr 2fr; grid-template-rows: 1fr 1fr 34px; gap: 6px; min-height: 0; }
+#charts > .card:not(#tci):not(#demo) { grid-column: 1; }   /* MAP, BIS and the face strip: 37.5 % of the width (was 75 %) */
+/* demo injection: scenario jumps and sensor faults, for the presenter (not part of a clinical screen) */
+#demo { grid-column: 2; grid-row: 1 / 4; display: flex; flex-direction: column; gap: 8px; overflow: hidden; padding: 10px 12px; border: 2px dashed var(--pink); }
+#demo .demotag { position: absolute; top: 8px; right: 10px; font: 800 10px/1 system-ui; letter-spacing: .14em; color: #10161f; background: var(--pink); padding: 3px 6px; border-radius: 4px; }
+#demo .faults { display: grid; grid-template-columns: 1fr; gap: 5px; }
+#demo .faults button { text-align: left; font-size: 13px; }
+#demo .faults button.on { background: #ff5ccd33; border-color: var(--pink); }
+#demo .sensors .row { display: grid; grid-template-columns: 52px 1fr 64px; gap: 6px; font-size: 13px; padding: 2px 0; border-bottom: 1px solid #ffffff08; }
+#demo .sensors .age { color: var(--muted); text-align: right; font-family: ui-monospace, monospace; }
+/* simulated closed loop (TCI): amber stripes = not real, the same colour as on the dataflow page */
+#tci { grid-column: 3; grid-row: 1 / 4; display: flex; flex-direction: column; gap: 8px; overflow: hidden; padding: 10px 12px;
+  border: 2px dashed var(--sim); background: repeating-linear-gradient(135deg, #ffb02010 0 12px, transparent 12px 24px), linear-gradient(180deg, var(--panel), #10161f); }
+#tci .simtag { position: absolute; top: 8px; right: 10px; font: 800 10px/1 system-ui; letter-spacing: .14em; color: #10161f; background: var(--sim); padding: 3px 6px; border-radius: 4px; }
+#tci .big-alert { border-radius: 10px; padding: 12px; text-align: center; font: 900 22px/1.15 system-ui; letter-spacing: .04em; }
+#tci .big-alert small { display: block; font: 700 14px/1.3 system-ui; letter-spacing: 0; margin-top: 4px; }
+#tci .big-alert.on { background: var(--red); color: #fff; animation: pulse 1s infinite; box-shadow: 0 0 24px #ff4d6d88; }
+#tci .big-alert.off { background: #3ddc8418; color: var(--green); border: 1px solid #3ddc8455; font-size: 17px; }
+#tci .switch { width: 100%; font-weight: 800; letter-spacing: .06em; }
+#tci .switch.on { background: #ffb02033; border-color: var(--sim); color: var(--sim); box-shadow: 0 0 14px #ffb02066; }
+#tci .pump { border: 1px solid var(--rule); border-radius: 8px; padding: 6px 8px; font-size: 13px; background: #0b0f17aa; }
+#tci .pump b { font-size: 14px; } #tci .pump .act { font: 800 16px/1.3 ui-monospace, monospace; }
+#tci .pump .act.change { color: var(--sim); } #tci .pump .why { color: var(--muted); font-size: 11.5px; }
+#tci ul { list-style: none; margin: 0; padding: 0; font: 12px/1.35 ui-monospace, monospace; color: var(--sim); flex: 1; overflow: hidden; }
+#tci .foot { color: var(--muted); font-size: 11px; }
+#charts canvas { width: 100%; height: 100%; display: block; }
+#charts .card { padding: 6px 8px; min-height: 0; }
+/* control deck */
+#deck { grid-column: 2; grid-row: 2 / 4; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.drug .row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-top: 4px; }
+.drug .row button { padding: 8px 2px; font-weight: 700; }
+.drug .head { display: flex; justify-content: space-between; align-items: baseline; }
+.drug .head b { font-size: 16px; }
+.drug .head span { color: var(--muted); font-size: 12px; }
+#result { min-height: 112px; font-size: 13px; }
+#result .big { font: 800 18px/1.25 system-ui; }
+#result .warn { color: var(--red); font-weight: 800; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.grid2 button { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+/* bottom */
+#bottom { grid-column: 1 / 3; display: grid; grid-template-columns: 1.7fr 1fr 1fr; gap: 10px; height: 168px; }
+#log { overflow: hidden; font-size: 13px; }
+#log ul { list-style: none; margin: 0; padding: 0; }
+#log li { display: grid; grid-template-columns: 64px 24px 1fr; gap: 6px; padding: 2px 0; border-bottom: 1px solid #ffffff08; }
+#log li .t { color: var(--muted); font-family: ui-monospace, monospace; }
+#log li.new { animation: slide .5s; }
+.score .big { font: 900 40px/1 ui-monospace, monospace; color: var(--green); text-shadow: 0 0 14px #3ddc8466; }
+.score .line { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.trust .row { display: grid; grid-template-columns: 52px 1fr 92px; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
+.trust .meter { height: 10px; background: #ffffff12; border-radius: 6px; overflow: hidden; }
+.trust .meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--blue), var(--green)); }
+/* toasts */
+/* small notes in the bottom-right corner: at most 3, each for 3 s (see toast) */
+#toasts { position: fixed; right: 14px; bottom: 186px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; z-index: 9; pointer-events: none; }
+.toast { background: #10161fee; border: 1px solid var(--yellow); color: var(--ink); padding: 4px 10px; border-radius: 8px;
+  font: 600 13px/1.2 system-ui; animation: toast 3s forwards; }
+.toast.red { border-color: var(--red); }
+.toast.green { border-color: var(--green); }
+#err { position: fixed; bottom: 8px; left: 12px; color: var(--red); font-size: 12px; }
+/* fake patient view (5d): amber frame and badge, the same colour as "simulated" */
+body.fake #app { box-shadow: inset 0 0 0 3px var(--sim); }
+.badge.fake { background: var(--sim); color: #10161f; }
+@keyframes blink { 50% { opacity: .55; } }
+@keyframes pulse { 50% { background: #b0153ae6; } }
+@keyframes pop { 0% { transform: scale(.4) rotate(-12deg); } 60% { transform: scale(1.25) rotate(6deg); } 100% { transform: scale(1); } }
+@keyframes slide { from { transform: translateX(-20px); opacity: 0; background: #ffd84d33; } }
+@keyframes toast { 0% { transform: translateY(-20px) scale(.8); opacity: 0; } 10% { transform: none; opacity: 1; } 85% { opacity: 1; } 100% { opacity: 0; transform: translateY(-10px); } }
+</style>
+</head>
+<body>
+<!-- ===================================================================== 2 layout -->
+<div id="app">
+  <header>
+    <h1>BloodDT · <b>Anaesthesia twin</b> · <span id="viewname">clinician view</span></h1>
+    <span id="fakebadge" class="badge fake" style="display:none">🧪 FAKE PATIENT</span>
+    <label>Case <select id="case"></select></label>
+    <span id="mode" class="badge live">● LIVE</span>
+    <span id="replay" class="badge" style="border:1px solid var(--rule);color:var(--muted)">replay: –</span>
+    <a id="switch" href="/fake" class="badge" style="border:1px solid var(--rule);color:var(--sim);text-decoration:none">🧪 fake patient</a>
+    <a href="/flow" class="badge" style="border:1px solid var(--rule);color:var(--cyan);text-decoration:none">🗺 dataflow</a>
+    <a id="engineer" href="#" target="_blank" class="badge" style="border:1px solid var(--rule);color:var(--cyan);text-decoration:none">📊 engineer view</a>
+    <div class="clock"><small>CASE TIME</small><span id="clock">--:--:--</span></div>
+  </header>
+
+  <section id="hud">
+    <div class="card" id="face"><div class="emoji" id="emoji">❔</div><div><div class="title">Patient now</div><div class="name" id="facename">–</div><div class="sub" id="facesub">from BIS, MAP, HR, SpO2</div></div></div>
+    <div class="card vital"><div class="title">MAP</div><div class="v" id="v-map">–</div><div class="u">mmHg · red &lt; 65</div><div class="sensor" id="s-map"></div></div>
+    <div class="card vital"><div class="title">BIS</div><div class="v" id="v-bis">–</div><div class="u">target 40–60</div><div class="sensor" id="s-bis"></div></div>
+    <div class="card vital"><div class="title">HR</div><div class="v" id="v-hr">–</div><div class="u">/min</div><div class="sensor" id="s-hr"></div></div>
+    <div class="card vital"><div class="title">SpO₂</div><div class="v" id="v-spo2">–</div><div class="u">%</div><div class="sensor" id="s-spo2"></div></div>
+    <div class="card" id="risk"><div class="title">Danger: MAP &lt; 65 within 5 min</div>
+      <div class="bar" id="bar"></div><div class="num" id="risknum">–</div></div>
+  </section>
+
+  <section id="charts">
+    <div class="card"><canvas id="c-map"></canvas></div>
+    <div class="card"><canvas id="c-bis"></canvas></div>
+    <div class="card"><canvas id="c-strip"></canvas></div>
+    <div class="card" id="demo"><span class="demotag">DEMO</span>
+      <div class="title">Demo injection</div>
+      <div class="title" style="margin:2px 0 0">Scenarios: jump in the case</div>
+      <div class="grid2" id="jumps"></div>
+      <div class="title" style="margin:6px 0 0">Sensor faults: inject now</div>
+      <div class="faults">
+        <button data-fault="unplug_bis">🔌 Unplug BIS · 60 s<span class="key">B</span></button>
+        <button data-fault="flush_art">💧 Flush arterial line · 30 s<span class="key">L</span></button>
+        <button data-fault="delay_map">⏱ Delay MAP 10 s · for 2 min<span class="key">M</span></button>
+        <button data-fault="clear">✕ End all faults<span class="key">X</span></button>
+      </div>
+      <div class="title" style="margin:6px 0 0">Sensors: what the twin receives</div>
+      <div class="sensors" id="sensors"></div>
+      <div class="foot" style="color:var(--muted);font-size:11px">The replayer changes the monitor records. The twin does not know about the fault.</div></div>
+    <div class="card" id="tci"><span class="simtag">SIMULATED</span>
+      <div class="title">Closed loop · TCI pumps</div>
+      <div class="big-alert off" id="bigalert">✓ No alert</div>
+      <button class="switch" id="auto">AUTO INFUSION: OFF<span class="key">I</span></button>
+      <div class="pump" id="pump-propofol"></div>
+      <div class="pump" id="pump-remifentanil"></div>
+      <div class="title" style="margin:2px 0 0">Commands to the pumps</div>
+      <ul id="cmds"></ul>
+      <div class="foot">No pump is connected. The commands stay on this page.</div></div>
+  </section>
+
+  <aside id="deck">
+    <div class="card drug" data-drug="propofol"><div class="head"><b>💉 Propofol</b><span>target <b id="t-propofol">–</b> µg/mL</span></div>
+      <div class="row"><button data-f="0">STOP<span class="key">Q</span></button><button data-f="0.5">−50%<span class="key">W</span></button><button data-f="0.8">−20%<span class="key">E</span></button><button data-f="1.2">+20%<span class="key">R</span></button><button data-f="1.5">+50%<span class="key">T</span></button></div></div>
+    <div class="card drug" data-drug="remifentanil"><div class="head"><b>💉 Remifentanil</b><span>target <b id="t-remifentanil">–</b> ng/mL</span></div>
+      <div class="row"><button data-f="0">STOP<span class="key">A</span></button><button data-f="0.5">−50%<span class="key">S</span></button><button data-f="0.8">−20%<span class="key">D</span></button><button data-f="1.2">+20%<span class="key">F</span></button><button data-f="1.5">+50%<span class="key">G</span></button></div></div>
+    <div class="card" id="result"><div class="title">What-if: the twin predicts</div><div id="resulttext" style="color:var(--muted)">Press a drug button. The twin simulates the change from this moment (AnestheSIM) and draws the path in the charts. The recorded patient does not change.</div></div>
+    <div class="card"><div class="title">Replay</div><div class="grid4">
+      <button id="pause">⏯<span class="key">␣</span></button><button data-speed="10">10×</button><button data-speed="20">20×</button><button data-speed="30">30×</button></div>
+      <button id="restart" style="width:100%;margin-top:6px">⟲ Restart the case<span class="key">N</span></button></div>
+  </aside>
+
+  <section id="bottom">
+    <div class="card" id="log"><div class="title">Event log</div><ul id="events"></ul></div>
+    <div class="card score"><div class="title">Twin score: early warnings</div><div class="big" id="score">–</div>
+      <div class="line" id="scoreline">alert within 5 min before MAP &lt; 65 (≥ 60 s)</div></div>
+    <div class="card trust"><div class="title">Trust: forecast error vs “no change”</div><div id="trust"></div></div>
+  </section>
+</div>
+<div id="toasts"></div>
+<div id="err"></div>
+
+<script>
+// ===================================================================== 3 state and API
+const FACES = {0: ['❔', 'Unknown', '#9e9e9e'], 1: ['😀', 'Awake', '#3ddc84'], 2: ['😌', 'Sedated', '#4aa3ff'],
+               3: ['😴', 'Anaesthetised', '#b57bff'], 4: ['😵', 'Too deep', '#ff9f40'], 5: ['🥶', 'Very deep', '#ff4d6d'],
+               6: ['☠️', 'Critical', '#b0153a']};
+let ALERT = 0.5;                         // replaced at the start by GET /api/info: the run's threshold@10%_alerts
+const BEFORE = 900, AFTER = 600;         // chart window: 15 min back, 10 min ahead (case s)
+const S = { case: null, at: 'live', win: null, events: [], seen: new Set(), toasted: null, whatif: null, replay: {}, lastFace: null };
+const $ = id => document.getElementById(id);
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const q = () => `case=${S.case}&at=${encodeURIComponent(S.at)}`;
+const hms = s => s == null ? '--:--:--' : [s / 3600, s / 60 % 60, s % 60].map(x => String(Math.floor(x)).padStart(2, '0')).join(':');
+const fmt = (v, d = 0) => v == null || Number.isNaN(v) ? '–' : v.toFixed(d);
+function toast(text, cls = '') {
+  const box = $('toasts'), d = document.createElement('div');
+  d.className = 'toast ' + cls; d.textContent = text; box.append(d);
+  while (box.children.length > 3) box.firstChild.remove();
+  setTimeout(() => d.remove(), 3100);
+}
+
+// ===================================================================== 4 drawing
+function hud(w) {
+  const now = [...w.status].reverse().find(r => r.code != null) || {};
+  const [emoji, name, glow] = FACES[Math.round(now.code ?? 0)] || FACES[0];
+  const e = $('emoji');
+  if (S.lastFace !== name) { e.classList.remove('pop'); void e.offsetWidth; e.classList.add('pop'); S.lastFace = name; }
+  e.textContent = emoji; e.style.setProperty('--glow', glow); $('facename').textContent = name; $('facename').style.color = glow;
+  const col = (v, lo, hi) => v == null ? 'var(--muted)' : v < lo ? 'var(--red)' : v > hi ? 'var(--orange)' : 'var(--green)';
+  $('v-map').textContent = fmt(now.map); $('v-map').style.color = col(now.map, 65, 110);
+  $('v-bis').textContent = fmt(now.bis); $('v-bis').style.color = now.bis == null ? '' : now.bis < 40 ? 'var(--orange)' : now.bis > 60 ? 'var(--blue)' : 'var(--green)';
+  $('v-hr').textContent = fmt(now.hr); $('v-hr').style.color = col(now.hr, 45, 110);
+  $('v-spo2').textContent = fmt(now.spo2); $('v-spo2').style.color = col(now.spo2, 90, 101);
+  const risk = w.risk.length ? w.risk[w.risk.length - 1] : {};
+  const p = risk.p ?? 0, n = Math.round(p * 20);
+  $('bar').innerHTML = Array.from({ length: 20 }, (_, i) => `<i style="background:${i < n ? (i / 20 >= ALERT ? 'var(--red)' : i / 20 >= ALERT * .6 ? 'var(--orange)' : 'var(--green)') : ''}"></i>`).join('')
+    + `<div class="mark" style="left:${ALERT * 100}%"></div>`;
+  $('risknum').textContent = risk.p == null ? '–' : Math.round(p * 100) + ' %';
+  const big = $('bigalert');
+  big.className = 'big-alert ' + (risk.alert ? 'on' : 'off');
+  big.innerHTML = risk.alert ? `⚠ HYPOTENSION LIKELY<br>WITHIN 5 MIN<small>risk ${Math.round(p * 100)} % · threshold ${Math.round(ALERT * 100)} %</small>`
+    : `✓ No alert<small style="color:var(--muted)">risk ${risk.p == null ? '–' : Math.round(p * 100) + ' %'}</small>`;
+  $('clock').textContent = hms(w.now);
+  for (const d of ['propofol', 'remifentanil']) $('t-' + d).textContent = fmt(w.targets?.[d], 1);
+  $('trust').innerHTML = Object.entries(w.trust || {}).map(([s, v]) =>
+    `<div class="row"><b>${s}</b><div class="meter"><i style="width:${Math.max(0, Math.min(100, v * 2))}%"></i></div><span>${v > 0 ? v.toFixed(0) + '% better' : 'worse'}</span></div>`).join('')
+    || '<div style="color:var(--muted)">no scores yet</div>';
+}
+
+function canvas(id) {
+  const c = $(id), r = c.getBoundingClientRect(), k = devicePixelRatio || 1;
+  c.width = r.width * k; c.height = r.height * k;
+  const g = c.getContext('2d'); g.scale(k, k);
+  return [g, r.width, r.height];
+}
+
+function chart(id, w, key, opt) {
+  const [g, W, H] = canvas(id), L = 44, R = 8, T = 18, B = 18;
+  const x = t => L + (t - (w.now - BEFORE)) / (BEFORE + AFTER) * (W - L - R);
+  const y = v => T + (1 - (v - opt.lo) / (opt.hi - opt.lo)) * (H - T - B);
+  g.font = '11px system-ui'; g.fillStyle = '#8a97ad';
+  g.fillText(opt.title, L, 12);
+  // zones
+  for (const [a, b, c] of opt.zones) { g.fillStyle = c; g.fillRect(L, y(b), W - L - R, y(a) - y(b)); }
+  // grid and axis: case minutes
+  g.strokeStyle = '#263247'; g.lineWidth = 1; g.fillStyle = '#8a97ad';
+  for (let v = opt.lo; v <= opt.hi; v += opt.step) { g.beginPath(); g.moveTo(L, y(v)); g.lineTo(W - R, y(v)); g.stroke(); g.fillText(v, 6, y(v) + 4); }
+  const m0 = Math.ceil((w.now - BEFORE) / 300) * 300;
+  for (let t = m0; t <= w.now + AFTER; t += 300) { g.fillText('min ' + Math.round(t / 60), x(t) - 18, H - 4); }
+  // future side
+  g.fillStyle = '#ffffff06'; g.fillRect(x(w.now), T, W - R - x(w.now), H - T - B);
+  const line = (pts, color, width, dash = [], glow = 0) => {
+    const ok = pts.filter(p => p[1] != null && !Number.isNaN(p[1]));
+    if (ok.length < 2) return;
+    g.save(); g.strokeStyle = color; g.lineWidth = width; g.setLineDash(dash); g.shadowColor = color; g.shadowBlur = glow;
+    g.beginPath(); ok.forEach(([t, v], i) => i ? g.lineTo(x(t), y(v)) : g.moveTo(x(t), y(v))); g.stroke(); g.restore();
+  };
+  line(w.status.map(r => [r.t, r[key]]), '#e8eef9', 2.2);
+  if (w.forecast.length) line([[w.now, (w.status.at(-1) || {})[key]], ...w.forecast.map(r => [r.t, r[key]])], '#4aa3ff', 2, [6, 5]);
+  const wi = S.whatif;
+  if (wi && wi.case == S.case) {
+    line([[wi.t, wi.now[key]], ...wi.path.map(p => [p.t, p[key + '_kept']])], '#8a97ad', 1.5, [3, 4]);
+    line([[wi.t, wi.now[key]], ...wi.path.map(p => [p.t, p[key + '_new']])], '#ff5ccd', 3, [], 12);
+    const last = wi.path.at(-1);
+    g.fillStyle = '#ff5ccd'; g.font = '700 12px system-ui'; g.fillText(wi.label, Math.min(x(last.t) - 90, W - 120), y(last[key + '_new']) - 8);
+  }
+  // now line
+  g.strokeStyle = '#2ee6f0'; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(x(w.now), T); g.lineTo(x(w.now), H - B); g.stroke(); g.setLineDash([]);
+  g.fillStyle = '#2ee6f0'; g.font = '700 11px system-ui'; g.fillText('NOW', x(w.now) + 4, T + 10);
+  // alerts as red triangles on top
+  g.fillStyle = '#ff4d6d';
+  for (const r of w.risk) if (r.alert) { const X = x(r.t); g.beginPath(); g.moveTo(X - 5, T); g.lineTo(X + 5, T); g.lineTo(X, T + 8); g.fill(); }
+}
+
+function strip(w) {
+  const [g, W, H] = canvas('c-strip'), L = 44, R = 8;
+  const x = t => L + (t - (w.now - BEFORE)) / (BEFORE + AFTER) * (W - L - R);
+  g.font = '11px system-ui'; g.fillStyle = '#8a97ad'; g.fillText('face', 4, H / 2 + 4);
+  for (let i = 0; i < w.status.length; i++) {
+    const r = w.status[i], next = w.status[i + 1];
+    if (r.code == null) continue;
+    g.fillStyle = (FACES[Math.round(r.code)] || FACES[0])[2];
+    g.fillRect(x(r.t), 4, Math.max(1, x(next ? next.t : r.t + 10) - x(r.t)), H - 8);
+  }
+  g.fillStyle = '#ff9f40';
+  for (const f of w.flags) { const X = x(f.t); g.fillRect(X - 2, 0, 4, H); }
+}
+
+// the engineer view: the Grafana dashboard "twin" for this case, over the whole replay so far
+function engineer(w) {
+  if (!S.info || !w) return;
+  $('engineer').href = `${S.info.grafana_url}/d/twin?orgId=1&var-case=${w.case}&from=${Math.round(w.start * 1000)}&to=now%2B6h&refresh=5s`;
+}
+
+function draw() {
+  const w = S.win; if (!w) return;
+  hud(w);
+  engineer(w);
+  chart('c-map', w, 'map', { title: 'MAP (mmHg) · white: measured · blue dashed: twin forecast of 1-min MAP · pink: what-if', lo: 30, hi: 130, step: 20,
+    zones: [[30, 65, '#ff4d6d22']] });
+  chart('c-bis', w, 'bis', { title: 'BIS · green band: target 40–60', lo: 0, hi: 100, step: 20, zones: [[40, 60, '#3ddc8418']] });
+  strip(w);
+  simDraw(w);
+  sensorDraw(w);
+  fakeDraw();
+  $('switch').href = FAKE ? `/?case=${base(S.case)}` : `/fake?case=${S.case}`;
+}
+
+function log(evs, now) {
+  const icon = { alert: '🚨', hypotension: '📉', face: '🙂', flag: '⚠️', whatif: '🧪', fault: '💥', sensor: '🔌' };
+  const items = [...evs, ...S.events.filter(e => e.kind === 'whatif')].filter(e => e.t <= now + 1).sort((a, b) => b.t - a.t).slice(0, 7);
+  $('events').innerHTML = items.map(e => {
+    const text = e.kind === 'face' ? `face: ${FACES[e.code][0]} ${FACES[e.code][1]}` : e.text;
+    const key = e.kind + e.t;
+    const isNew = !S.seen.has(key); S.seen.add(key);
+    return `<li class="${isNew && S.at === 'live' ? 'new' : ''}"><span class="t">${hms(e.t)}</span><span>${icon[e.kind]}</span><span>${text}</span></li>`;
+  }).join('');
+}
+
+// ===================================================================== 5 controls
+function jumps(evs) {
+  const drops = evs.filter(e => e.kind === 'hypotension');
+  const items = [['🎬 Induction', 7], ...drops.map((e, i) => [`📉 Drop ${i + 1} · min ${Math.round(e.t / 60)}`, (e.t - 90) / 60])];
+  $('jumps').innerHTML = `<button data-at="live" class="${S.at === 'live' ? 'on' : ''}">● LIVE <span class="key">0</span></button>`
+    + items.slice(0, 7).map(([label, at], i) => `<button data-at="${at.toFixed(1)}" class="${S.at === at.toFixed(1) ? 'on' : ''}">${label}<span class="key">${i + 1}</span></button>`).join('');
+}
+
+function setAt(at) {
+  S.at = at; S.toasted = null; S.whatif = at === 'live' ? S.whatif : null;
+  $('mode').className = 'badge ' + (at === 'live' ? 'live' : 'rewind');
+  $('mode').textContent = at === 'live' ? '● LIVE' : `⏪ REWIND · min ${at}`;
+  document.querySelectorAll('.drug button').forEach(b => b.disabled = at !== 'live' || SIM.auto);
+  tick(true);
+}
+
+async function whatif(drug, factor) {
+  if (S.at !== 'live' || SIM.auto) return;   // auto infusion on: the manual buttons do not work
+  const label = `${drug} ${factor === 0 ? 'STOP' : (factor > 1 ? '+' : '−') + Math.round(Math.abs(factor - 1) * 100) + '%'}`;
+  try {
+    const r = await api('/api/whatif', { case: S.case, drug, factor });
+    r.label = label; S.whatif = r;
+    const at5 = r.path.find(p => p.h === 300);
+    const d = (a, b) => { const x = b - a; return `<span class="${x >= 0 ? 'up' : 'down'}">${x >= 0 ? '+' : ''}${x.toFixed(0)}</span>`; };
+    $('resulttext').innerHTML = `<div class="big">${label}: ${fmt(r.target_now, 1)} → ${fmt(r.target_new, 1)}</div>`
+      + `In 5 min: MAP ${fmt(at5.map_kept)} → <b>${fmt(at5.map_new)}</b> (${d(at5.map_kept, at5.map_new)}) · BIS ${fmt(at5.bis_kept)} → <b>${fmt(at5.bis_new)}</b> (${d(at5.bis_kept, at5.bis_new)})`
+      + (() => {   // MAP < 65 with the change, and without it (the drop may come anyway)
+          const m = x => x == null ? 'no' : `after ${(x / 60).toFixed(1)} min`;
+          const cls = r.map_below_65_at_s != null && r.map_below_65_kept_at_s == null ? 'warn' : '';
+          return `<div class="${cls}">MAP &lt; 65: ${m(r.map_below_65_at_s)} with the change · ${m(r.map_below_65_kept_at_s)} without</div>`;
+        })()
+      + `<div style="color:var(--muted);font-size:11px">model: ${r.expert} · vs. no change (grey)</div>`;
+    S.events.push({ t: r.t, kind: 'whatif', text: `what-if ${label}: MAP in 5 min ${fmt(at5.map_new)}` });
+    draw();
+  } catch (e) { $('resulttext').innerHTML = `<span class="warn">${e.message}</span>`; }
+}
+
+const restartLabel = () => FAKE ? 'Start the fake patient' : 'Restart the case';
+// Restart: a second press within 3 s confirms (the twin deletes the points of the case and replays it from case time 0)
+let armed = 0;
+async function restart() {
+  const b = $('restart');
+  if (Date.now() - armed > 3000) { armed = Date.now(); b.innerHTML = '⟲ Press again to restart<span class="key">N</span>'; b.classList.add('on');
+    setTimeout(() => { b.innerHTML = `⟲ ${restartLabel()}<span class="key">N</span>`; b.classList.remove('on'); }, 3000); return; }
+  armed = 0; b.disabled = true; b.innerHTML = '⟲ Restarting …';
+  try {
+    await api('/api/replay', { cmd: 'restart', case: base(S.case), speed: S.replay.speed || 10, fake: FAKE });
+    S.events = []; S.seen.clear(); S.toasted = null; S.whatif = null; S.win = null;
+    $('resulttext').textContent = 'The case starts again from case time 0.';
+    setAt('live');
+  } catch (e) { $('err').textContent = e.message; }
+  b.disabled = false; b.innerHTML = `⟲ ${restartLabel()}<span class="key">N</span>`; b.classList.remove('on');
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.f !== undefined) (FAKE ? pump : whatif)(b.closest('.drug').dataset.drug, +b.dataset.f);
+  if (b.dataset.at) setAt(b.dataset.at);
+  if (b.dataset.speed) api('/api/replay', { cmd: 'speed', speed: +b.dataset.speed }).then(() => tick(true));
+  if (b.id === 'restart') restart();
+  if (b.id === 'auto') setAuto(!SIM.auto);
+  if (b.dataset.fault) fault(b.dataset.fault);
+  if (b.id === 'pause') api('/api/replay', { cmd: S.replay.paused ? 'play' : 'pause' }).then(() => tick(true));
+});
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'SELECT') return;
+  const keys = { q: ['propofol', 0], w: ['propofol', .5], e: ['propofol', .8], r: ['propofol', 1.2], t: ['propofol', 1.5],
+                 a: ['remifentanil', 0], s: ['remifentanil', .5], d: ['remifentanil', .8], f: ['remifentanil', 1.2], g: ['remifentanil', 1.5] };
+  const k = e.key.toLowerCase();
+  if (keys[k]) (FAKE ? pump : whatif)(...keys[k]);
+  if (k === ' ') { e.preventDefault(); $('pause').click(); }
+  if (k === 'n') restart();
+  if (k === 'i') setAuto(!SIM.auto);
+  const faultKeys = { b: 'unplug_bis', l: 'flush_art', m: 'delay_map', x: 'clear' };
+  if (faultKeys[k]) fault(faultKeys[k]);
+  if (/^[0-7]$/.test(k)) { const b = $('jumps').querySelectorAll('button')[+k]; if (b) b.click(); }
+});
+$('case').addEventListener('change', e => { S.case = e.target.value; S.whatif = null; S.seen.clear(); S.toasted = null; tick(true); });
+
+// ===================================================================== 5b simulated TCI (a picture only: no pump, no server action)
+// The action for each drug comes from the twin's suggestion (GET /api/window, field "suggestion"):
+//   1. the suggester's most probable direction, if it is not "hold": its target "setting";
+//   2. else, during an alert: the drug whose "decrease" setting the expert expects to raise MAP the most in 5 min;
+//   3. else: hold the current target.
+// The dataflow page reads SIM from localStorage (same origin) to move its amber dots.
+const SIM = { auto: false, cmds: [], sent: {} };
+const DRUGS = { propofol: 'µg/mL', remifentanil: 'ng/mL' };
+let MIN_CHANGE = 0.05;     // replaced at the start by GET /api/info: suggestion.min_relative_change (a smaller change is a hold)
+
+function simAction(w) {
+  const sug = w.suggestion || {}, alert = (w.risk.at(-1) || {}).alert, out = {};
+  const gain = d => (sug[d] || {})['effect_decrease.map@300'] ?? -Infinity;
+  const helper = alert ? Object.keys(DRUGS).filter(d => gain(d) > 0).sort((a, b) => gain(b) - gain(a))[0] : null;
+  for (const d in DRUGS) {
+    const s = sug[d] || {}, now = w.targets?.[d];
+    const dir = ['decrease', 'hold', 'increase'].reduce((a, b) => (s['p_' + b] ?? 0) > (s['p_' + a] ?? 0) ? b : a, 'hold');
+    if (now == null || !(now > 0)) out[d] = { kind: 'off', now, why: 'the pump does not run' };
+    else if (dir !== 'hold' && s.setting != null && Math.abs(s.setting - now) >= MIN_CHANGE * now) out[d] = { kind: dir, now, to: s.setting, why: `twin suggests ${dir} (p ${Math.round(100 * s['p_' + dir])} %)` };
+    else if (d === helper && s.setting_decrease != null && s.setting_decrease <= now * (1 - MIN_CHANGE))
+      out[d] = { kind: 'decrease', now, to: s.setting_decrease, why: `alert: the twin expects MAP +${gain(d).toFixed(1)} mmHg in 5 min` };
+    else out[d] = { kind: 'hold', now, why: `twin suggests hold (p ${Math.round(100 * (s.p_hold ?? 1))} %)` };
+  }
+  return out;
+}
+
+function simDraw(w) {
+  const act = simAction(w);
+  for (const d in DRUGS) {
+    const a = act[d], name = d[0].toUpperCase() + d.slice(1);
+    const verb = SIM.auto ? 'sends' : 'would send';
+    $('pump-' + d).innerHTML = `<b>💉 ${name}</b> · pump now ${fmt(a.now, 1)} ${DRUGS[d]}<br>`
+      + (a.kind === 'hold' || a.kind === 'off' ? `<span class="act">${a.kind === 'off' ? '— off' : 'HOLD'}</span>`
+         : `<span class="act change">${verb}: ${fmt(a.now, 1)} → ${fmt(a.to, 1)}</span>`)
+      + `<div class="why">${a.why}</div>`;
+    // auto infusion on: one command per change of the action, only live
+    const key = a.kind + (a.to ?? '').toString().slice(0, 5);
+    if (SIM.auto && S.at === 'live' && (a.kind === 'increase' || a.kind === 'decrease') && SIM.sent[d] !== key) {
+      SIM.cmds.unshift(`${hms(w.now)} → ${d}: ${fmt(a.now, 1)} → ${fmt(a.to, 1)} ${DRUGS[d]}`);
+      SIM.cmds = SIM.cmds.slice(0, 6); SIM.last = Date.now();
+      if (FAKE) api('/api/replay', { cmd: 'pump', drug: d, target: +a.to.toFixed(2) }).catch(e => { $('err').textContent = e.message; });
+    }
+    SIM.sent[d] = (a.kind === 'increase' || a.kind === 'decrease') ? key : null;
+  }
+  $('cmds').innerHTML = SIM.cmds.length ? SIM.cmds.map(c => `<li>${c}</li>`).join('')
+    : `<li style="color:var(--muted)">${SIM.auto ? 'none yet: the twin holds the targets' : 'auto infusion is off'}</li>`;
+  localStorage.setItem('bloodt-sim-tci', JSON.stringify({ auto: SIM.auto, last: SIM.last || 0, cmd: SIM.cmds[0] || '' }));
+}
+
+function setAuto(on) {
+  SIM.auto = on;
+  const b = $('auto');
+  b.classList.toggle('on', on);
+  b.innerHTML = `AUTO INFUSION: ${on ? 'ON' : 'OFF'}<span class="key">I</span>`;
+  document.querySelectorAll('.drug button').forEach(x => x.disabled = S.at !== 'live' || on);
+  if (on) { S.whatif = null; $('resulttext').textContent = 'Auto infusion is on (simulated): the twin sets the targets, so the manual buttons do not work.'; }
+  else $('resulttext').textContent = 'Press a drug button. The twin simulates the change from this moment (AnestheSIM) and draws the path in the charts. The recorded patient does not change.';
+  if (S.win) simDraw(S.win);
+}
+
+// ===================================================================== 5c demo injection: sensor faults
+// A fault goes to the replayer (POST /api/replay {cmd: "fault"}), which changes the records it sends (live/sensors.py).
+// The sensor states come from the twin (GET /api/window, field "sensors"): what the twin receives, not what was injected.
+const SENSOR_STATES = { 0: ['🟢', 'OK'], 1: ['⏱', 'late'], 2: ['〰', 'poor quality'], 3: ['⚠', 'out of range'], 4: ['🔌', 'no signal'] };
+const FAULT_NAMES = { unplug_bis: 'Unplug BIS', flush_art: 'Flush arterial line', delay_map: 'Delay MAP' };
+
+async function fault(name) {
+  if (S.at !== 'live' || !S.replay.case) { toast('a fault needs a live replay'); return; }
+  try {
+    await api('/api/replay', { cmd: 'fault', fault: name });
+    toast(name === 'clear' ? 'all faults ended' : `💥 ${FAULT_NAMES[name]}`);
+    tick(true);
+  } catch (e) { $('err').textContent = e.message; }
+}
+
+function sensorDraw(w) {
+  const sensors = w.sensors || {};
+  $('sensors').innerHTML = ['map', 'bis', 'hr', 'spo2'].map(s => {
+    const x = sensors[s] || {}, code = x.state == null ? null : Math.round(x.state);
+    const [icon, name] = SENSOR_STATES[code] || ['–', 'no data'];
+    const color = code === 0 ? 'var(--green)' : code == null ? 'var(--muted)' : 'var(--orange)';
+    return `<div class="row"><b>${s.toUpperCase()}</b><span style="color:${color}">${icon} ${name}</span><span class="age">${x.age_s == null ? '–' : x.age_s.toFixed(0) + ' s old'}</span></div>`;
+  }).join('');
+  for (const s of ['map', 'bis', 'hr', 'spo2']) {   // the vital tiles: a note when the sensor is not OK
+    const x = sensors[s] || {}, code = x.state == null ? 0 : Math.round(x.state);
+    $('s-' + s).textContent = code ? `${SENSOR_STATES[code][0]} ${SENSOR_STATES[code][1]}${x.age_s == null ? '' : ' · ' + x.age_s.toFixed(0) + ' s'}` : '';
+  }
+  const active = S.replay.faults || {};   // fault -> case seconds left
+  document.querySelectorAll('#demo [data-fault]').forEach(b => {
+    const left = active[b.dataset.fault];
+    b.classList.toggle('on', left != null);
+    b.dataset.left = left == null ? '' : left;
+    b.title = left == null ? '' : `${left} s left`;
+    b.disabled = S.at !== 'live';
+  });
+  const list = Object.entries(active).map(([f, s]) => `${FAULT_NAMES[f] || f} ${s} s`).join(' · ');
+  $('demo').querySelector('.foot').textContent = list ? `Active: ${list} (case seconds left)` : 'The replayer changes the monitor records. The twin does not know about the fault.';
+}
+
+// ===================================================================== 5d fake patient view (/fake)
+// The drug buttons send a new TCI target to the fake pump (POST /api/replay {cmd: "pump"}): the new target
+// stays until the next command. Before the first command for a drug, its fake pump follows the recording.
+const FAKE = location.pathname === '/fake';
+const FAKE_OFFSET = 900000;               // = fake_patient.FAKE_OFFSET (also in GET /api/info)
+const base = c => FAKE && +c >= FAKE_OFFSET ? +c - FAKE_OFFSET : +c;   // the recorded case of a fake case
+
+async function pump(drug, factor) {
+  if (S.at !== 'live' || SIM.auto) return;   // auto infusion on: the twin sets the targets
+  const now = (S.replay.fake?.targets || {})[drug] ?? S.win?.targets?.[drug];
+  if (factor !== 0 && !(now > 0)) { $('resulttext').innerHTML = `<span class="warn">the ${drug} pump does not run: no target to change</span>`; return; }
+  const target = factor === 0 ? 0 : +(now * factor).toFixed(2);
+  try {
+    await api('/api/replay', { cmd: 'pump', drug, target });
+    const label = `${drug} ${factor === 0 ? 'STOP' : (factor > 1 ? '+' : '−') + Math.round(Math.abs(factor - 1) * 100) + '%'}`;
+    S.events.push({ t: S.win?.now ?? 0, kind: 'whatif', text: `fake pump ${label}: target ${fmt(now, 1)} → ${fmt(target, 1)}` });
+    fakeDraw();
+  } catch (e) { $('resulttext').innerHTML = `<span class="warn">${e.message}</span>`; }
+}
+
+function fakeDraw() {
+  if (!FAKE) return;
+  const f = S.replay.fake;
+  if (!f) { $('resulttext').innerHTML = 'The fake patient does not run. Press <b>⟲ Start the fake patient</b>.'; return; }
+  const unit = { propofol: 'µg/mL', remifentanil: 'ng/mL' };
+  const sign = x => `<span class="${x >= 0 ? 'up' : 'down'}">${x >= 0 ? '+' : ''}${x.toFixed(1)}</span>`;
+  $('resulttext').innerHTML = Object.entries(f.targets).map(([d, t]) =>
+      `<div><b>${d}</b>: ${t == null ? 'follows the recording' : `target ${t.toFixed(1)} ${unit[d]} (set by you)`}</div>`).join('')
+    + `<div style="margin-top:4px">Drug effect now vs the recording: BIS ${sign(f.delta.bis)} · MAP ${sign(f.delta.map)} mmHg · HR ${sign(f.delta.hr)} /min</div>`
+    + '<div style="color:var(--muted);font-size:11px">model: AnestheSIM (Bouillon BIS, turnover MAP) on top of the recorded patient</div>';
+}
+
+if (FAKE) {
+  document.body.classList.add('fake');
+  document.title = 'BloodDT · Anaesthesia twin · fake patient view';
+  $('viewname').textContent = 'fake patient view';
+  $('fakebadge').style.display = '';
+  $('switch').textContent = '🩺 clinician view'; $('switch').style.color = 'var(--cyan)';
+  document.querySelector('#result .title').textContent = 'Fake pumps: you set the targets';
+  document.querySelector('#tci .foot').textContent = 'With auto infusion on, the commands go to the fake patient\'s pumps (simulated).';
+  $('restart').innerHTML = '⟲ Start the fake patient<span class="key">N</span>';
+  $('resulttext').innerHTML = 'The fake patient does not run. Press <b>⟲ Start the fake patient</b> (twice).';
+}
+
+// ===================================================================== 6 loop
+let n = 0;
+async function tick(force = false) {
+  try {
+    if (S.case == null || !$('case').options.length) {
+      const c = await api('/api/cases');
+      const all = [...new Set([...c.live, ...c.cases])].filter(x => (+x >= FAKE_OFFSET) === FAKE);
+      if (FAKE && S.case != null && !all.includes(S.case)) all.unshift(S.case);   // not started yet: the restart button starts it
+      $('case').innerHTML = all.map(x => `<option value="${x}">${FAKE ? 'fake ' + base(x) : x}</option>`).join('');
+      S.case = S.case ?? (all.find(x => c.live.includes(x)) || all[0]);
+      $('case').value = S.case;
+    }
+    if (S.at === 'live' || force) S.win = await api('/api/window?' + q());
+    if (n % 5 === 0 || force) {
+      const ev = await api('/api/events?' + q());
+      // one small note per new event, only live; the first load after a jump or a case change shows none
+      const fresh = ev.events.filter(e => e.kind === 'alert' || e.kind === 'hypotension');
+      if (S.toasted && S.at === 'live')
+        for (const e of fresh.filter(e => !S.toasted.has(e.kind + e.t)).slice(-1))
+          toast(e.kind === 'alert' ? '🚨 alert' : '📉 MAP < 65', 'red');
+      S.toasted = new Set(fresh.map(e => e.kind + e.t));
+      const sc = ev.score;
+      $('score').textContent = `${sc.early} / ${sc.episodes}`;
+      $('scoreline').innerHTML = `mean lead ${sc.mean_lead_s == null ? '–' : (sc.mean_lead_s / 60).toFixed(1) + ' min'} · ${sc.alerts} alerts · ${sc.false_alarms} not followed by a drop`;
+      jumps(ev.events); log(ev.events, ev.now);
+    }
+    S.replay = await api('/api/replay');
+    $('replay').textContent = S.replay.case ? `replay: ${S.replay.paused ? '⏸ paused' : '▶ ' + S.replay.speed + '×'}` : 'replay: stopped';
+    document.querySelectorAll('[data-speed]').forEach(b => b.classList.toggle('on', +b.dataset.speed === S.replay.speed));
+    $('err').textContent = '';
+    draw();
+  } catch (e) { $('err').textContent = e.message; }
+  n++;
+}
+// the run's constants: alert threshold, smallest target change, Grafana URL
+api('/api/info').then(info => { S.info = info; ALERT = info.alert_threshold ?? ALERT; MIN_CHANGE = info.min_relative_change ?? MIN_CHANGE; draw(); })
+  .catch(e => { $('err').textContent = e.message; });
+// URL parameters for bookmarks and screenshots: ?case=17&at=282.7, or ?whatif=propofol:1.5 (live only)
+const url = new URLSearchParams(location.search);
+if (url.get('case')) S.case = FAKE && +url.get('case') < FAKE_OFFSET ? String(FAKE_OFFSET + +url.get('case')) : url.get('case');
+if (url.get('auto') === '1') setTimeout(() => setAuto(true), 0);   // simulated auto infusion on
+setAt(url.get('at') || 'live');
+if (url.get('whatif')) { const [d, f] = url.get('whatif').split(':'); setTimeout(() => whatif(d, +f), 1500); }
+setInterval(() => { if (S.at === 'live') tick(); }, 1000);
+addEventListener('resize', draw);
+</script>
+</body>
+</html>

@@ -44,6 +44,16 @@
         "enable": true,
         "iconColor": "red",
         "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"warning\" and r.case == \"${case}\" and r._field == \"alert\" and r._value == true)\n  |> map(fn: (r) => ({_time: r._time, _value: \"hypotension alert\"}))"
+      },
+      {
+        "name": "Demo sensor fault",
+        "datasource": {
+          "type": "influxdb",
+          "uid": "influx-twin"
+        },
+        "enable": true,
+        "iconColor": "#ff5ccd",
+        "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"fault\" and r.case == \"${case}\" and r._field == \"active\")\n  |> map(fn: (r) => ({_time: r._time, _value: \"demo fault: \" + r.fault}))"
       }
     ]
   },
@@ -933,6 +943,102 @@
       },
       "options": {
         "showHeader": true
+      }
+    },
+    {
+      "type": "state-timeline",
+      "title": "Sensor state: what the twin receives (demo faults: pink marks)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-twin"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor\" and r.case == \"${case}\" and r._field == \"map_state\")\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"MAP\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "B",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor\" and r.case == \"${case}\" and r._field == \"bis_state\")\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"BIS\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "C",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor\" and r.case == \"${case}\" and r._field == \"hr_state\")\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"HR\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "D",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor\" and r.case == \"${case}\" and r._field == \"spo2_state\")\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"SPO2\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "OK",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "late",
+                  "color": "yellow",
+                  "index": 1
+                },
+                "2": {
+                  "text": "poor quality",
+                  "color": "orange",
+                  "index": 2
+                },
+                "3": {
+                  "text": "out of range",
+                  "color": "red",
+                  "index": 3
+                },
+                "4": {
+                  "text": "no signal",
+                  "color": "dark-red",
+                  "index": 4
+                }
+              }
+            }
+          ],
+          "custom": {
+            "insertNulls": 60000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": true
+        }
       }
     }
   ]

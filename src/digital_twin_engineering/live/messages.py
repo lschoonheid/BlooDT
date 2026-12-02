@@ -10,6 +10,8 @@ seconds (the replayer's start date plus the time from case start):
   with name one of anestart, opstart, opend
 - `clock`: every record up to "t" has been published, {"t"}; the twin ticks
 - `end`: the case is over
+- `fault`: a demo sensor fault starts (the clinician view asked for it, see sensors.py),
+  {"t", "fault", "label", "duration_s"}
 
 Raw records rather than grid values keep the twin's view identical to the offline
 one: it builds its own causal grid and staleness.

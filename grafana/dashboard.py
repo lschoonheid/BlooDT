@@ -104,6 +104,25 @@ def band(field: str, label: str, where: str = "") -> tuple[list[str], list[dict]
     return [series("forecast", f"{field}_lo", lo, where), series("forecast", f"{field}_hi", hi, where)], overrides
 
 
+# sensor state codes of live/sensors.py: text and colour in the state timeline
+SENSOR_STATES = [(0, "OK", "green"), (1, "late", "yellow"), (2, "poor quality", "orange"), (3, "out of range", "red"),
+                 (4, "no signal", "dark-red")]
+
+
+def statetimeline(title, queries, pos):
+    mappings = [{"type": "value", "options": {str(v): {"text": text, "color": color, "index": v} for v, text, color in SENSOR_STATES}}]
+    return {
+        "type": "state-timeline",
+        "title": title,
+        "datasource": DS,
+        "gridPos": pos,
+        "targets": [{"refId": chr(65 + i), "query": q, "datasource": DS} for i, q in enumerate(queries)],
+        # insertNulls: no data for 60 s ends a state (else the last state fills the panel up to the range end)
+        "fieldConfig": {"defaults": {"mappings": mappings, "custom": {"insertNulls": 60000}}, "overrides": []},
+        "options": {"showValue": "never", "mergeValues": True, "rowHeight": 0.8, "legend": {"showLegend": True}},
+    }
+
+
 def pos(x, y, w=12, h=8):
     return {"x": x, "y": y, "w": w, "h": h}
 
@@ -212,6 +231,11 @@ panels = [
         table("fidelity", ["expert", "signal"], 'r.window == "case"'),
         pos(0, 40, 24, 9),
     ),
+    statetimeline(
+        "Sensor state: what the twin receives (demo faults: pink marks)",
+        [series("sensor", f"{s}_state", s.upper()) for s in ("map", "bis", "hr", "spo2")],
+        pos(0, 49, 24, 6),
+    ),
 ]
 
 dashboard = {
@@ -252,6 +276,15 @@ dashboard = {
                 "query": 'from(bucket: "twin") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n'
                 '  |> filter(fn: (r) => r._measurement == "warning" and r.case == "${case}" and r._field == "alert" and r._value == true)\n'
                 '  |> map(fn: (r) => ({_time: r._time, _value: "hypotension alert"}))',
+            },
+            {
+                "name": "Demo sensor fault",
+                "datasource": DS,
+                "enable": True,
+                "iconColor": "#ff5ccd",
+                "query": 'from(bucket: "twin") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n'
+                '  |> filter(fn: (r) => r._measurement == "fault" and r.case == "${case}" and r._field == "active")\n'
+                '  |> map(fn: (r) => ({_time: r._time, _value: "demo fault: " + r.fault}))',
             },
         ]
     },

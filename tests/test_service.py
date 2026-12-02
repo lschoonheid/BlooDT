@@ -127,3 +127,23 @@ def test_replay_over_mqtt_reaches_influx(tmp_path, monkeypatch, broker, influxdb
     times = [int(line.rsplit(" ", 1)[1]) for line in states]
     assert times == sorted(times) and times[0] == START * 10**9
     assert any(line.startswith(f"vitals,case={CASE} ") for line in lines)
+
+
+@needs_case
+def test_whatif_more_propofol_lowers_bis(tmp_path, monkeypatch):
+    """The clinician view's what-if: the expert's effect of a TCI target change on the path ahead."""
+    monkeypatch.setattr(stages, "DERIVED_DIR", tmp_path)
+    config = small_config()
+    sink = influx.MemorySink()
+    svc = service.TwinService(config, NO_MODELS, sink, {}, alert_threshold=0.5)
+    for _, topic, payload in replayer.stream(CASE, config, START, until=1800)[:-1]:
+        svc.handle(topic, payload)
+    r = svc.whatif(CASE, "propofol", 1.5)
+    assert len(r["path"]) == 20 and r["path"][-1]["h"] == 600
+    assert r["target_new"] == pytest.approx(1.5 * r["target_now"])
+    assert r["path"][-1]["bis_new"] < r["path"][-1]["bis_kept"]
+    assert any(p.measurement == "status" for p in sink.points)
+    with pytest.raises(LookupError):
+        svc.whatif(CASE + 1, "propofol", 1.5)
+    with pytest.raises(ValueError):
+        svc.whatif(CASE, "ketamine", 1.5)

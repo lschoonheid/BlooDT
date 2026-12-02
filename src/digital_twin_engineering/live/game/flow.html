@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BloodDT · Anaesthesia twin · dataflow</title>
+<!--
+  The dataflow page of the twin (served by `dte serve --game-port` at /flow, see live/control.py).
+  "Clinician view" = the game page (/); "engineer view" = Grafana.
+  It draws the architecture and moves short dashes along an arrow while data flows on it; the rates come
+  from GET /api/flow (counters of the twin service). Keys: ← → step through the hops, Esc: all.
+  Amber = SIMULATED: the TCI pumps and the patient do not exist in this project. Their arrows move only when the
+  game page has "auto infusion" on; the game page tells this page through localStorage, not through the twin.
+  Plain HTML, CSS and JS, no external files. Sections: 1 style · 2 layout · 3 facts · 4 diagram · 5 live rates · 6 steps
+-->
+<style>
+/* ===================================================================== 1 style (same colours as the game page) */
+:root {
+  --bg: #0b0f17; --panel: #131a26; --panel2: #1a2333; --ink: #e8eef9; --muted: #8a97ad; --rule: #263247;
+  --green: #3ddc84; --blue: #4aa3ff; --purple: #b57bff; --orange: #ff9f40; --red: #ff4d6d; --cyan: #2ee6f0; --pink: #ff5ccd; --yellow: #ffd84d;
+  --sim: #ffb020;   /* simulated: the same colour as the TCI panel of the game page */
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: radial-gradient(1200px 600px at 30% -10%, #1b2540 0%, var(--bg) 60%); color: var(--ink);
+  font: 15px/1.35 system-ui, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+a { color: var(--cyan); }
+button { font: inherit; color: var(--ink); background: var(--panel2); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+button:hover { box-shadow: 0 0 0 2px #ffffff22, 0 0 14px #4aa3ff55; }
+button.on { background: #24406b; border-color: var(--blue); }
+button .key { font: 600 10px/1 ui-monospace, monospace; color: var(--muted); border: 1px solid var(--rule); border-radius: 3px; padding: 1px 3px; margin-left: 4px; }
+#app { height: 100vh; display: grid; grid-template-rows: auto 1fr 210px; gap: 10px; padding: 12px 16px; }
+header { display: flex; align-items: center; gap: 14px; }
+header h1 { font-size: 18px; margin: 0; letter-spacing: .04em; } header h1 b { color: var(--cyan); }
+.badge { font: 600 12px/1 system-ui; padding: 6px 10px; border-radius: 99px; border: 1px solid var(--rule); color: var(--muted); }
+header .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+svg { width: 100%; height: 100%; }
+.node rect { fill: var(--panel); stroke: var(--rule); stroke-width: 1.5; rx: 12; transition: stroke .2s, opacity .2s; }
+.node text { fill: var(--ink); font: 600 15px system-ui; }
+.node .sub { fill: var(--muted); font: 12px system-ui; }
+.node .num { fill: var(--cyan); font: 700 13px ui-monospace, monospace; }
+.node.offline rect { fill: #10151f; stroke-dasharray: 5 4; }
+.node.inner rect { fill: var(--panel2); rx: 8; }
+.node.hot rect { stroke: var(--yellow); stroke-width: 3; filter: drop-shadow(0 0 10px #ffd84d88); }
+.dim { opacity: .25; }
+.edge { fill: none; stroke: #3a4a66; stroke-width: 2.5; marker-end: url(#arrow); transition: opacity .2s; }
+.edge.back { stroke: #6b3a66; stroke-dasharray: 6 5; marker-end: url(#arrowp); }
+.edge.offline { stroke-dasharray: 5 4; }
+.edge.sim { stroke: var(--sim); stroke-dasharray: 3 4; stroke-width: 2.5; marker-end: url(#arrows); }
+.node.sim rect { stroke: var(--sim); stroke-dasharray: 6 4; stroke-width: 2; fill: url(#stripes); }
+.node.sim .num { fill: var(--sim); }
+.elabel.sim { fill: var(--sim); font-weight: 700; }
+/* the flow on an arrow: short dashes far apart that move with the data; the arrow line shows between them */
+.flow { fill: none; stroke: var(--yellow); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 2 22; opacity: 0; transition: opacity .4s;
+  filter: drop-shadow(0 0 3px #ffd84dcc); }
+.flow.back { stroke: var(--pink); filter: drop-shadow(0 0 3px #ff5ccdcc); }
+.flow.sim { stroke: var(--sim); filter: drop-shadow(0 0 3px #ffb020cc); }
+.elabel { fill: var(--muted); font: 12px system-ui; }
+.rate { fill: var(--yellow); font: 700 13px ui-monospace, monospace; }
+#bottom { display: grid; grid-template-columns: 1.5fr 1fr; gap: 10px; min-height: 0; }
+.card { background: linear-gradient(180deg, var(--panel), #0f1520); border: 1px solid var(--rule); border-radius: 14px; padding: 12px 16px; min-height: 0; overflow: hidden; }
+.title { font: 700 11px/1 system-ui; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+#step h2 { margin: 0 0 6px; font-size: 20px; } #step h2 span { color: var(--yellow); }
+#step p { margin: 4px 0; color: #cfd8e8; } #step code { color: var(--cyan); }
+#nav { display: flex; gap: 8px; margin-top: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; } td { padding: 2px 6px; border-bottom: 1px solid var(--rule); }
+.cols { display: grid; grid-template-columns: 1fr 1.1fr 1fr 1fr; gap: 12px; } .cols .h { color: var(--muted); font-size: 12px; }
+td.n { text-align: right; font-family: ui-monospace, monospace; color: var(--cyan); }
+</style>
+</head>
+<body>
+<!-- ===================================================================== 2 layout -->
+<div id="app">
+  <header>
+    <h1>BloodDT · <b>Anaesthesia twin</b> · dataflow</h1>
+    <span class="badge" id="replay">replay: –</span>
+    <span class="badge" id="run">run: –</span>
+    <div class="right"><span class="badge" style="color:var(--sim);border-color:var(--sim)">amber = SIMULATED</span><span class="badge" id="sim">auto infusion: off</span><span class="badge" id="uptime">–</span><a href="/" class="badge" style="color:var(--cyan)">🩺 clinician view</a><a href="#" id="engineer" target="_blank" class="badge" style="color:var(--cyan)">📊 engineer view</a></div>
+  </header>
+  <svg id="diagram" viewBox="0 0 1600 720" preserveAspectRatio="xMidYMid meet">
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3a4a66"/></marker>
+      <marker id="arrowp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6b3a66"/></marker>
+      <marker id="arrows" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ffb020"/></marker>
+      <pattern id="stripes" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="16" height="16" fill="#131a26"/><rect width="7" height="16" fill="#ffb02014"/></pattern>
+    </defs>
+    <g id="edges"></g><g id="nodes"></g><g id="dots"></g>
+  </svg>
+  <section id="bottom">
+    <div class="card" id="step"><div class="title">Step <span id="stepno"></span></div><h2 id="steptitle"></h2><div id="steptext"></div>
+      <div id="nav"><button id="prev">◀<span class="key">←</span></button><button id="next">▶<span class="key">→</span></button><button id="all">all<span class="key">Esc</span></button></div></div>
+    <div class="card"><div class="title">Live counters since the twin started</div><div id="counts" class="cols"></div></div>
+  </section>
+</div>
+
+<script>
+// ===================================================================== 3 facts
+// Boxes: id -> [x, y, w, h, title, sub line, class]. The twin service holds its five stages as inner boxes.
+// Sources: run lean config.json (experts, targets, horizons, decision every 30 s) and metrics.json (1585 cases).
+const NODES = {
+  dataset:  [30, 20, 250, 70, 'VitalDB dataset', '1585 cases · monitors and pumps', 'offline'],
+  train:    [420, 20, 270, 70, 'dte train · run lean', 'features, 5 folds, LightGBM', 'offline'],
+  models:   [830, 20, 270, 70, 'models/lean', 'weights + metrics.json', 'offline'],
+  rec:      [30, 250, 190, 90, 'Recording', 'one case, its own clock', ''],
+  replayer: [270, 250, 190, 90, 'Replayer', 'dte publish · 10×', ''],
+  broker:   [510, 250, 190, 90, 'MQTT broker', 'Mosquitto', ''],
+  twin:     [760, 130, 400, 400, 'Twin service', 'dte serve · one loop, in order', ''],
+  grid:     [780, 190, 360, 52, '1 · Grid, every 1 s', 'last value of each channel + its age', 'inner'],
+  experts:  [780, 252, 360, 52, '2 · PK-PD experts, every 1 s', 'PAS Marsh, AnestheSIM: drug → effect', 'inner'],
+  ml:       [780, 314, 360, 52, '3 · ML forecasts, every 30 s', 'MAP, BIS, HR, risk at 1 and 5 min', 'inner'],
+  decide:   [780, 376, 360, 52, '4 · Alert + suggestions', 'risk > threshold → alert', 'inner'],
+  checks:   [780, 438, 360, 72, '5 · Face · deviation · fidelity', 'state of the patient; monitors vs twin;', 'inner'],
+  influx:   [1220, 250, 170, 90, 'InfluxDB', 'time series', ''],
+  grafana:  [1430, 150, 160, 80, 'Engineer view', 'Grafana dashboards', ''],
+  game:     [1430, 380, 160, 80, 'Clinician view', 'web page · /api', ''],
+  // simulated: no such link in this project (the TCI panel of the game page only draws it)
+  pumps:    [300, 610, 230, 80, 'TCI pumps', 'SIMULATED · not connected', 'sim'],
+  patient:  [30, 610, 220, 80, 'Patient', 'SIMULATED · drugs → effect', 'sim'],
+};
+// Arrows: id -> [from, to, label, class, SVG path or null (straight, centre to centre)]
+const EDGES = {
+  e_train:  ['dataset', 'train', 'cases → rows', 'offline'],
+  e_models: ['train', 'models', 'fit', 'offline'],
+  e_load:   ['models', 'twin', 'loaded once at the start', 'offline', 'M 965 90 L 965 128'],
+  e_read:   ['rec', 'replayer', 'reads', ''],
+  e_pub:    ['replayer', 'broker', 'MQTT', ''],
+  e_sub:    ['broker', 'twin', 'QoS 1', '', 'M 700 295 L 758 295'],
+  e_write:  ['twin', 'influx', 'points', '', 'M 1160 295 L 1218 295'],
+  e_graf:   ['influx', 'grafana', 'Flux (Grafana)', '', 'M 1390 280 C 1410 250, 1410 200, 1428 190'],
+  e_api:    ['influx', 'game', 'Flux · 1 s', '', 'M 1390 310 C 1410 340, 1410 400, 1428 420'],
+  e_ctl:    ['game', 'broker', 'control/replay: pause, speed, stop', 'back', 'M 1430 450 C 1200 610, 700 610, 605 342'],
+  e_relay:  ['broker', 'replayer', '', 'back', 'M 560 342 C 520 380, 420 380, 380 342'],
+  e_whatif: ['game', 'twin', 'what-if', 'back', 'M 1430 430 C 1300 470, 1220 500, 1162 500'],
+  e_cmd:    ['game', 'pumps', 'SIMULATED: new TCI target (auto infusion)', 'sim', 'M 1505 462 C 1505 700, 900 705, 532 650'],
+  e_dose:   ['pumps', 'patient', 'SIMULATED: infusion', 'sim', 'M 298 650 L 252 650'],
+  e_effect: ['patient', 'rec', 'SIMULATED: the monitors see the effect', 'sim', 'M 140 608 L 140 344'],
+};
+// Steps of the demo: title, text (HTML), boxes and arrows to show
+const STEPS = [
+  ['The recording', `<p>A VitalDB case holds the monitor and pump tracks of one operation, each with its own times.</p>
+    <p>The twin never reads the file. It gets the data only as messages, as from a real operating room.</p>`, ['rec'], []],
+  ['The replayer plays the operating room', `<p><code>dte publish</code> sends each record at its case time, here 10× faster than real time.</p>
+    <p>Each case second ends with a <code>clock</code> message. The page can pause it, change the speed or restart it.</p>`, ['rec', 'replayer'], ['e_read']],
+  ['The MQTT broker', `<p>Topics <code>twin/&lt;case&gt;/meta</code>, <code>track/&lt;name&gt;</code>, <code>event</code>, <code>clock</code>, <code>end</code>; QoS 1.</p>
+    <p>The meta (start time, tracks, patient) is retained, so a twin that starts late still opens the case.</p>`, ['replayer', 'broker'], ['e_pub']],
+  ['The twin service: one loop, in order', `<p>It reads all messages in the order of arrival. For each case it keeps one <i>Twin</i>.</p>
+    <p>Stage 1 puts the newest value of each channel on a 1 s grid. Stage 2 steps 2 PK-PD expert models with the doses: PAS Marsh (the pumps' own model) and AnestheSIM (calibrated online to the patient's BIS).</p>`, ['broker', 'twin', 'grid', 'experts'], ['e_sub']],
+  ['Machine learning from 1585 operations', `<p>Offline, <code>dte train</code> made the run <i>lean</i>: LightGBM models for the 1-min MAP, BIS, HR and the risk of MAP &lt; 65 at 1 and 5 min, with 95 % intervals from quantile models.</p>
+    <p>The twin loads them once. Stage 3 runs them every 30 s on the same features as in training.</p>`, ['dataset', 'train', 'models', 'twin', 'ml'], ['e_train', 'e_models', 'e_load']],
+  ['Decisions and checks', `<p>Stage 4: a risk above the threshold gives an alert; the suggesters propose a change of the TCI targets.</p>
+    <p>Stage 5: the face, the check “monitors vs twin”, and the forecast error against “no change”.</p>`, ['twin', 'decide', 'checks'], []],
+  ['InfluxDB keeps the history', `<p>The twin writes each output as a point at <i>start + case time</i>: vitals, status, expert, forecast, warning, suggestion, fidelity, deviation.</p>`, ['twin', 'influx'], ['e_write']],
+  ['Two views of one twin', `<p>The engineer view (Grafana) shows all signals of the twin. The clinician view shows what the anaesthetist needs, and asks the HTTP API of the twin each second.</p>`, ['influx', 'grafana', 'game'], ['e_graf', 'e_api']],
+  ['Back to the twin', `<p>The clinician view controls the replay over MQTT, and asks the twin for a what-if: the effect of a drug change, from the expert model.</p>
+    <p>The recording never changes: the what-if is a forecast, not a new patient.</p>`, ['game', 'broker', 'replayer', 'twin'], ['e_ctl', 'e_relay', 'e_whatif']],
+  ['If the loop were closed (SIMULATED)', `<p>Amber is not real. With “auto infusion” on, the clinician view shows the TCI target that the twin would send to the pumps.</p>
+    <p>A real link would close the loop: pump → patient → monitors → twin. Then the project would be a digital twin, not a digital shadow.</p>`, ['game', 'pumps', 'patient', 'rec'], ['e_cmd', 'e_dose', 'e_effect']],
+];
+
+// ===================================================================== 4 diagram
+const NS = 'http://www.w3.org/2000/svg', $ = id => document.getElementById(id);
+const el = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.append(e); return e; };
+const centre = id => { const [x, y, w, h] = NODES[id]; return [x + w / 2, y + h / 2]; };
+for (const [id, [x, y, w, h, title, sub, cls]] of Object.entries(NODES)) {
+  const g = el('g', { class: `node ${cls}`, id: 'n-' + id }, $('nodes'));
+  el('rect', { x, y, width: w, height: h }, g);
+  const ty = cls === 'inner' ? y + 22 : y + 28;
+  el('text', { x: x + 14, y: ty }, g).textContent = title;
+  el('text', { x: x + 14, y: ty + 19, class: 'sub' }, g).textContent = sub;
+  el('text', { x: x + w - 12, y: ty, class: 'num', 'text-anchor': 'end', id: 'c-' + id }, g);
+}
+const PATHS = {}, FLOWS = {};
+for (const [id, [a, b, label, cls, d]] of Object.entries(EDGES)) {
+  let path = d;
+  if (!path) {   // straight, from the right side of a to the left side of b
+    const [ax, ay, aw, ah] = NODES[a], [bx, by, , bh] = NODES[b];
+    path = `M ${ax + aw} ${ay + ah / 2} L ${bx - 2} ${by + bh / 2}`;
+  }
+  const p = el('path', { d: path, class: `edge ${cls}`, id: 'e-' + id }, $('edges'));
+  PATHS[id] = p;
+  FLOWS[id] = el('path', { d: path, class: `flow ${cls}`, id: 'f-' + id }, $('dots'));
+  const mid = p.getPointAtLength(p.getTotalLength() / 2);
+  const side = { e_effect: 10, e_graf: -12, e_api: -12 }[id] || 0;   // a label beside a steep arrow, not on it
+  const lx = mid.x + side, anchor = side > 0 ? 'start' : side < 0 ? 'end' : 'middle', up = id === 'e_graf' ? 22 : 0;
+  el('text', { x: lx, y: mid.y - 8 - up, class: 'elabel' + (cls === 'sim' ? ' sim' : ''), 'text-anchor': anchor, id: 'l-' + id }, $('edges')).textContent = id === 'e_dose' ? '' : label;
+  el('text', { x: lx, y: mid.y + 20 - up, class: 'rate', 'text-anchor': anchor, id: 'r-' + id }, $('edges'));
+}
+// the inner stages: a short arrow from each to the next
+for (const [a, b] of [['grid', 'experts'], ['experts', 'ml'], ['ml', 'decide'], ['decide', 'checks']]) {
+  const [ax, ay, aw, ah] = NODES[a];
+  el('path', { d: `M ${ax + aw - 30} ${ay + ah} L ${ax + aw - 30} ${NODES[b][1] - 1}`, class: 'edge' }, $('edges'));
+}
+el('text', { x: NODES.checks[0] + 14, y: NODES.checks[1] + 60, class: 'sub' }, $('n-checks')).textContent = 'forecast error vs “no change”';
+
+// ===================================================================== 5 live rates
+// Moving dashes on each arrow: faster for a higher rate (log scale); the label gives the true rate.
+const RATE = {};
+const history = [];   // [time, totals] of the last 10 s: Grafana queries in bursts every 5 s, so a 1 s step is often 0
+const WINDOW_S = 10;
+const sum = o => Object.values(o || {}).reduce((a, b) => a + b, 0);
+const pick = (o, keys) => keys.reduce((a, k) => a + ((o || {})[k] || 0), 0);
+function totals(f) {
+  const twinMsgs = pick(f.mqtt, ['meta', 'track', 'event', 'clock', 'end']);
+  const gets = Object.entries(f.api).filter(([k]) => k.startsWith('/api/') && !k.includes('whatif') && !k.includes('replay')).reduce((a, [, v]) => a + v, 0);
+  return { e_read: twinMsgs, e_pub: twinMsgs, e_sub: twinMsgs, e_write: sum(f.influx), e_api: gets,
+           e_ctl: (f.mqtt || {}).page || 0, e_relay: (f.mqtt || {}).page || 0, e_whatif: (f.api || {})['/api/whatif'] || 0,
+           e_graf: (f.influx_queries || {})['influxdb-client-go'] || 0 };   // Grafana's Flux queries, from InfluxDB /metrics
+}
+const fmtRate = r => r >= 100 ? `${Math.round(r).toLocaleString('en')}/s` : r >= 1 ? `${r.toFixed(1)}/s` : r > 0 ? `${r.toFixed(2)}/s` : '';
+async function poll() {
+  try {
+    const f = await (await fetch('/api/flow')).json();
+    const now = totals(f);
+    history.push([f.t, now]);
+    while (history.length > 2 && f.t - history[0][0] > WINDOW_S) history.shift();
+    const [t0, old] = history[0];
+    if (f.t > t0) for (const k in now) RATE[k] = Math.max(0, (now[k] - old[k]) / (f.t - t0));
+    // simulated: no counter exists; with auto infusion on, a slow flow; just after a simulated command, a fast one
+    const sim = JSON.parse(localStorage.getItem('bloodt-sim-tci') || '{}');
+    const burst = sim.auto && Date.now() - (sim.last || 0) < 4000;
+    for (const k of ['e_cmd', 'e_dose', 'e_effect']) RATE[k] = sim.auto ? (burst ? 6 : 0.7) : 0;
+    $('sim').textContent = sim.auto ? `auto infusion: ON${sim.cmd ? ' · last: ' + sim.cmd : ''}` : 'auto infusion: off';
+    $('sim').style.color = sim.auto ? 'var(--sim)' : '';
+    for (const id in EDGES) { const r = $('r-' + id); if (r) r.textContent = EDGES[id][3] === 'sim' ? '' : fmtRate(RATE[id] || 0); }  // no rate for a simulated arrow
+    const rp = f.replay || {};
+    $('replay').textContent = rp.case ? `replay: case ${rp.case} · ${rp.paused ? '⏸ paused' : '▶ ' + rp.speed + '×'} · case s ${Math.round(rp.t)}` : 'replay: stopped';
+    $('run').textContent = `run: ${f.run || '–'}${f.twin && f.twin.alert ? ' · alert at risk ' + f.twin.alert.toFixed(3) : ''}`;
+    $('uptime').textContent = `twin up ${Math.floor(f.uptime_s / 60)} min`;
+    $('c-broker').textContent = (sum(f.mqtt) || 0).toLocaleString('en');
+    $('c-influx').textContent = (sum(f.influx) || 0).toLocaleString('en');
+    $('c-twin').textContent = Object.entries((f.twin || {}).cases || {}).map(([c, t]) => `case ${c} · ${Math.round(t)} s`).join('  ') || 'no case';
+    const table = (head, o) => `<div><div class="h">${head}</div><table>${Object.entries(o || {}).sort()
+      .map(([k, v]) => `<tr><td>${k}</td><td class="n">${v.toLocaleString('en')}</td></tr>`).join('')}</table></div>`;
+    const clients = { 'influxdb-client-go': 'Grafana', 'Python-urllib': 'twin API, scripts' };
+    const queries = Object.fromEntries(Object.entries(f.influx_queries || {}).map(([k, v]) => [clients[k] || k, v]));
+    $('counts').innerHTML = table('MQTT messages in (by kind)', f.mqtt) + table('InfluxDB points out (by measurement)', f.influx)
+      + table('HTTP requests (clinician view)', f.api) + table('InfluxDB queries (since InfluxDB start)', queries);
+  } catch (e) { $('uptime').textContent = 'no answer: ' + e.message; }
+}
+let prevT = performance.now();
+const offset = {};
+function frame(t) {
+  const dt = Math.min(0.1, (t - prevT) / 1000); prevT = t;
+  for (const id in FLOWS) {
+    const r = RATE[id] || 0, on = r > 0 && !(shown.edges && !shown.edges.includes(id));
+    offset[id] = ((offset[id] || 0) - (25 + 35 * Math.log10(1 + r)) * dt) % 24;   // px per s
+    FLOWS[id].style.opacity = on ? 1 : 0;
+    FLOWS[id].style.strokeDashoffset = offset[id];
+  }
+  requestAnimationFrame(frame);
+}
+
+
+// ===================================================================== 6 steps
+let step = -1, shown = {};
+function show(k) {
+  step = k;
+  const all = k < 0, [title, text, nodes, edges] = all ? ['The whole twin', `<p>Recording → replayer → MQTT → twin service → InfluxDB → the engineer view (Grafana) and the clinician view.
+    Dashed: made offline, or the way back from the page. Moving dashes on an arrow show data that flows now; the yellow number is its rate.</p>
+    <p>Press → to go through the hops one by one.</p>`, null, null] : STEPS[k];
+  shown = all ? {} : { nodes, edges };
+  $('stepno').textContent = all ? 'all' : `${k + 1} / ${STEPS.length}`;
+  $('steptitle').innerHTML = all ? title : `<span>${k + 1}.</span> ${title}`;
+  $('steptext').innerHTML = text;
+  for (const id in NODES) {
+    const g = $('n-' + id), on = all || nodes.includes(id) || (id === 'twin' && nodes.some(n => ['grid', 'experts', 'ml', 'decide', 'checks'].includes(n)));
+    g.classList.toggle('dim', !on); g.classList.toggle('hot', !all && nodes.includes(id) && id !== 'twin');
+  }
+  for (const id in EDGES) for (const p of ['e-', 'l-', 'r-']) { const e = $(p + id); if (e) e.classList.toggle('dim', !(all || edges.includes(id))); }
+  $('all').classList.toggle('on', all);
+}
+$('prev').onclick = () => show(Math.max(-1, step - 1));
+$('next').onclick = () => show(Math.min(STEPS.length - 1, step + 1));
+$('all').onclick = () => show(-1);
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') $('next').click();
+  if (e.key === 'ArrowLeft') $('prev').click();
+  if (e.key === 'Escape') $('all').click();
+});
+for (const id in NODES) $('n-' + id).addEventListener('click', () => { const k = STEPS.findIndex(s => s[2].includes(id)); if (k >= 0) show(k); });
+// URL parameter for screenshots: ?step=3
+show(new URLSearchParams(location.search).has('step') ? +new URLSearchParams(location.search).get('step') - 1 : -1);
+// the engineer view: Grafana's dashboard "twin" for the case that plays now, over that replay
+let INFO = null;
+fetch('/api/info').then(r => r.json()).then(i => { INFO = i; });
+$('engineer').addEventListener('click', async e => {
+  e.preventDefault();
+  const f = await (await fetch('/api/flow')).json();
+  const c = (f.replay || {}).case || Object.keys((f.twin || {}).cases || {})[0];
+  let range = 'from=now-15m&to=now%2B3h';
+  if (c) { const w = await (await fetch(`/api/window?case=${c}`)).json(); if (w.start) range = `from=${Math.round(w.start * 1000)}&to=now%2B6h`; }
+  window.open(`${(INFO || {}).grafana_url || 'http://localhost:3000'}/d/twin?orgId=1${c ? '&var-case=' + c : ''}&${range}&refresh=5s`, '_blank');
+});
+poll(); setInterval(poll, 1000); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

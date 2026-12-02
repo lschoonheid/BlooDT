@@ -4,11 +4,17 @@
 delivers every record up to that second, then ticks. `replay_mqtt` publishes the
 same stream to an MQTT broker (see messages.py) for the twin service, each second
 of case time at its own time divided by a speed factor.
+The game page can pause the replay and change its speed (topic control/replay, see Pacer),
+and inject demo sensor faults (see sensors.Faults). With `fake`, it sends the fake patient of the case
+instead (see fake_patient.py), whose pumps the fake patient page controls.
 """
 
 import heapq
 import json
 import math
+import os
+import queue
+import signal
 import time
 from pathlib import Path
 
@@ -22,6 +28,8 @@ from ..config import Config
 from ..patients import clinical, covariates
 from ..pipeline import MODELS_DIR
 from . import messages
+from .fake_patient import FAKE_OFFSET, FakePatient
+from .sensors import FAULTS, Faults
 from .twin import Phases, Twin
 
 
@@ -73,15 +81,48 @@ def replay(caseid: int, config: Config, models: dict, until: float | None = None
 
 
 def stream(
-    caseid: int, config: Config, start: float, until: float | None = None
+    caseid: int, config: Config, start: float, until: float | None = None, out_case: int | None = None
 ) -> list[tuple[float, str, dict]]:
     """The case's messages for the twin service (see messages.stream), up to case
-    time `until` if given."""
+    time `until` if given; with `out_case`, under that case id (the fake patient)."""
     tracks, recs, duration = records(caseid, list(config.all_channels))
     duration = duration if until is None else min(duration, until)
     return list(
-        messages.stream(caseid, tracks, recs, duration, covariates(caseid), phases(caseid), start, config.step_s)
+        messages.stream(caseid if out_case is None else out_case, tracks, recs, duration, covariates(caseid),
+                        phases(caseid), start, config.step_s)
     )
+
+
+class Pacer:
+    """When each case second goes out: at wall0 + (t - case0) / speed, unless paused.
+    A pause or a new speed starts a new segment at the current case time, so the
+    case time never jumps."""
+
+    def __init__(self, speed: float, now: float):
+        self.speed, self.paused, self.stopped = speed, False, False
+        self.wall0, self.case0 = now, 0.0
+
+    def due(self, t: float) -> float:
+        return math.inf if self.paused else self.wall0 + (t - self.case0) / self.speed
+
+    def command(self, cmd: dict, t: float, now: float) -> None:
+        """Apply a command of the game page; `t` is the case time sent last."""
+        match cmd.get("cmd"):
+            case "pause":
+                self.paused = True
+            case "play":
+                self.paused = False
+            case "speed" if float(cmd.get("speed", 0)) > 0:
+                self.speed = float(cmd["speed"])
+            case "stop":  # the game page restarts the replay (control.Control.restart)
+                self.stopped = True
+                return
+            case _:
+                return
+        self.wall0, self.case0 = now, t
+
+    def state(self, caseid: int, t: float) -> dict:
+        return {"case": caseid, "t": t, "speed": self.speed, "paused": self.paused}
 
 
 def replay_mqtt(
@@ -92,25 +133,77 @@ def replay_mqtt(
     speed: float = 30.0,
     start: float | None = None,
     until: float | None = None,
+    fake: bool = False,
 ) -> float:
     """Publish a case to an MQTT broker, `speed` times faster than real time (inf:
     as fast as possible). `start` is the epoch time of case time 0 (default now,
-    whole seconds). Returns `start`."""
+    whole seconds). With `fake`, publish the case's fake patient under case id
+    FAKE_OFFSET + caseid. Returns `start`."""
     import paho.mqtt.client as mqtt
 
     start = math.floor(time.time()) if start is None else start
-    msgs = stream(caseid, config, start, until)
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"replayer-{caseid}")
+    patient = FakePatient(covariates(caseid), config.step_s) if fake else None
+    recorded, caseid = caseid, FAKE_OFFSET + caseid if fake else caseid
+    msgs = stream(recorded, config, start, until, out_case=caseid)
+    from .control import CONTROL_TOPIC, STATE_TOPIC
+
+    commands: queue.Queue = queue.Queue()
+    # a unique id: with one id per case, a second replayer makes the broker drop the first, and the two
+    # then take turns on the connection (a "stop" reaches only one of them)
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"replayer-{caseid}-{os.getpid()}")
+    client.on_connect = lambda c, userdata, flags, rc, props: c.subscribe(CONTROL_TOPIC, qos=1)
+    client.on_message = lambda c, userdata, m: commands.put(json.loads(m.payload or b"{}"))
     client.connect(host, port)
     client.loop_start()
-    began = time.monotonic()
-    for t, topic, payload in msgs:
-        wait = began + t / speed - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        client.publish(topic, messages.encode(payload), qos=1, retain=topic.endswith("/meta"))
-    # clear the retained meta; QoS 1 messages go out in order, so this one last
-    client.publish(messages.topic(caseid, "meta"), b"", qos=1, retain=True).wait_for_publish()
-    client.loop_stop()
-    client.disconnect()
+    pacer, sent, faults = Pacer(speed, time.monotonic()), 0.0, Faults()
+    state = lambda: (pacer.state(caseid, sent) | {"faults": faults.state(sent)}  # noqa: E731
+                     | ({"fake": patient.state()} if patient else {}))
+    tell = lambda: client.publish(STATE_TOPIC, json.dumps(state()), qos=1, retain=True)  # noqa: E731
+
+    def command(cmd: dict) -> None:
+        """A command of the game page: a demo sensor fault, or a command for the Pacer."""
+        if cmd.get("cmd") == "pump":   # the fake patient page: a new TCI target for a fake pump
+            if patient:
+                patient.command(cmd.get("drug", ""), float(cmd.get("target", -1)))
+        elif cmd.get("cmd") != "fault":
+            pacer.command(cmd, sent, time.monotonic())
+        elif cmd.get("fault") == "clear":
+            faults.clear()
+        elif faults.start(cmd.get("fault", ""), sent):
+            fault = FAULTS[cmd["fault"]]
+            payload = {"t": start + sent, "fault": cmd["fault"], "label": fault.label, "duration_s": fault.duration_s}
+            client.publish(messages.topic(caseid, "fault"), messages.encode(payload), qos=1)
+
+    tell()
+    told = time.monotonic()
+    # A killed replay must clear its retained meta too: else a twin that starts later opens the
+    # case with the old start time, and its case time and phases shift (demo-ui-note, D6).
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143)))
+    try:
+        for t, topic, payload in msgs:
+            while True:  # wait for the due time; check the commands at least every 0.2 s
+                while not commands.empty():
+                    command(commands.get())
+                    tell()
+                if pacer.stopped:
+                    break
+                wait = pacer.due(t) - time.monotonic()
+                if wait <= 0:
+                    break
+                time.sleep(min(wait, 0.2))
+            if pacer.stopped:
+                break
+            changed = patient.route(t, topic, payload) if patient else [(topic, payload)]
+            for out_topic, out_payload in (m for c in changed for m in faults.route(t, *c)):
+                client.publish(out_topic, messages.encode(out_payload), qos=1, retain=out_topic.endswith("/meta"))
+            sent = t
+            if time.monotonic() - told > 1:
+                tell()
+                told = time.monotonic()
+    finally:
+        # the replay is over (or killed): clear the retained state and meta; QoS 1 keeps the order
+        client.publish(STATE_TOPIC, b"", qos=1, retain=True)
+        client.publish(messages.topic(caseid, "meta"), b"", qos=1, retain=True).wait_for_publish(timeout=10)
+        client.loop_stop()
+        client.disconnect()
     return start
