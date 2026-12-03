@@ -61,6 +61,7 @@ class Twin:
         self.track_of = resolve(names, set(tracks))
         self.channel_of = {track: name for name, track in self.track_of.items() if track}
         self.last: dict[str, tuple[float, float]] = {}  # level/setting -> (t, value)
+        self.rejected: dict[str, float] = {}  # level/setting -> t of the newest record outside the valid range
         self.counters = {n: DoseCounter() for n in names if CHANNELS[n].kind == "dose"}
         self.dose_seen: dict[str, float] = {}  # dose -> time of the last resolved reading
         self.dose_total = dict.fromkeys(self.counters, np.nan)
@@ -86,6 +87,8 @@ class Twin:
         v = value * factor
         if np.isfinite(v) and channel.valid[0] <= v <= channel.valid[1]:
             self.last[name] = (t, v)
+        else:
+            self.rejected[name] = t
 
     def tick(self, t: float) -> dict | None:
         """Advance to grid time `t` (every record up to `t` observed). Returns the

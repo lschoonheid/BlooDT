@@ -3,7 +3,8 @@
 #   RUN=<run> docker compose up -d            # broker, database, dashboard, twin service
 #   docker compose run --rm replayer 17       # replay case 17 at 30x (--speed, --until)
 #
-# Grafana: http://localhost:3000 (admin / admin), dashboard "Anaesthesia twin".
+# Grafana: http://localhost:3000 (admin / admin), dashboard "Anaesthesia twin" (the engineer view).
+# Clinician view: http://localhost:8090/?case=17; dataflow page: http://localhost:8090/flow (served by the twin).
 # The twin service reads models/<RUN>; the replayer reads data/vitaldb.
 x-app: &app
   build: .
@@ -45,11 +46,15 @@ services:
     <<: *app
     depends_on: [mosquitto, influxdb]
     restart: unless-stopped
-    command: [serve, --run, "${RUN:-lean}", --host, mosquitto, --influx, "http://influxdb:8086"]
+    command: [serve, --run, "${RUN:-lean}", --host, mosquitto, --influx, "http://influxdb:8086",
+              --game-port, "8090", --game-host, 0.0.0.0]
+    ports: ["127.0.0.1:8090:8090"]        # the clinician view and the dataflow page: this computer only
     environment:
       INFLUX_TOKEN: twin-token
       ALERT_THRESHOLD: ${ALERT_THRESHOLD:-}
-    volumes: ["./models:/app/models:ro"]
+      GRAFANA_URL: ${GRAFANA_URL:-http://localhost:3000}   # as the browser reaches Grafana
+    # data/vitaldb: the restart button of the clinician view starts a replayer in this container
+    volumes: ["./models:/app/models:ro", "./data/vitaldb:/app/data/vitaldb:ro"]
 
   replayer:
     <<: *app

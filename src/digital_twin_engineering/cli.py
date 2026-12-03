@@ -71,6 +71,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--speed", type=float, default=30.0, help="times real time (inf: as fast as possible)")
     p.add_argument("--start", type=float, help="epoch s of case time 0 (default now)")
     p.add_argument("--until", type=float, help="stop at this case time (s)")
+    p.add_argument("--fake", action="store_true", help="send the fake patient of the case (live/fake_patient.py)")
 
     p = sub.add_parser("serve", help="the twin service: MQTT in, InfluxDB out")
     p.add_argument("--run", required=True, help="the training run under models/")
@@ -88,6 +89,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     p.add_argument("--deviation-k", type=float, default=3.0, help="flag residuals over k test RMSEs")
     p.add_argument("--once", action="store_true", help="exit after the first case ends")
+    p.add_argument("--game-port", type=int, help="also serve the clinician view and the dataflow page on this HTTP port")
+    p.add_argument("--game-host", default="127.0.0.1", help="address of the pages (0.0.0.0: all, as in Docker)")
+    p.add_argument("--grafana-url", default=os.environ.get("GRAFANA_URL", "http://localhost:3000"),
+                   help="Grafana as the browser reaches it: the pages link to its dashboard (the engineer view)")
 
     p = sub.add_parser("effects", help="validate the what-ifs against what followed target changes")
     p.add_argument("--run", required=True, help="the training run under models/ (its test cases)")
@@ -151,14 +156,28 @@ def main(argv: list[str] | None = None) -> None:
                 f"(Grafana: ?from={start * 1000:.0f}&to=now%2B6h&var-case={args.caseid})",
                 flush=True,
             )
-            replayer.replay_mqtt(args.caseid, config, args.host, args.port, args.speed, start, args.until)
+            replayer.replay_mqtt(args.caseid, config, args.host, args.port, args.speed, start, args.until, args.fake)
         case "serve":
             from .live import influx, service
 
             sink = influx.InfluxSink(args.influx, args.influx_token, args.influx_org, args.influx_bucket)
             svc = service.from_run(args.run, sink, args.alert_threshold, deviation_k=args.deviation_k)
             print(f"twin service on {args.host}:{args.port} -> {args.influx}", flush=True)
-            service.serve(svc, args.host, args.port, args.once)
+            game = None
+            if args.game_port:
+                from .live import control
+
+                db = control.Influx(args.influx, args.influx_token, args.influx_org, args.influx_bucket)
+                from .live.fake_patient import FAKE_OFFSET
+
+                dte = str(Path(sys.executable).with_name("dte"))  # the restart button starts: dte publish <case> ...
+                replayer = [dte, "publish", "--run", args.run, "--host", args.host, "--port", str(args.port)]
+                info = {"run": args.run, "alert_threshold": svc.alert_threshold,
+                        "min_relative_change": svc.config.suggestion.min_relative_change, "grafana_url": args.grafana_url,
+                        "fake_offset": FAKE_OFFSET}
+                game = (db, args.game_host, args.game_port, replayer, info)
+                print(f"clinician view on http://{args.game_host}:{args.game_port}/", flush=True)
+            service.serve(svc, args.host, args.port, args.once, game)
         case "effects":
             from . import effects
 
