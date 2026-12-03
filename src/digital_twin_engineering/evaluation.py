@@ -111,6 +111,41 @@ def _z(level: float) -> float:
     return NormalDist().inv_cdf(0.5 + level / 2)
 
 
+def summary(metrics: dict) -> dict[str, pd.DataFrame]:
+    """The headline numbers of one test set's metrics (as in metrics.json) as tables:
+    value forecasts, event forecasts and suggestions."""
+    values, events, suggestions = [], [], []
+    for key, m in metrics.items():
+        if key.startswith("suggest."):
+            row = {"drug": key.removeprefix("suggest."), "n": m["n"],
+                   "log_loss": m["log_loss"], "log_loss_prior": m["log_loss_prior"]}
+            row |= {f"auroc_{d}": m["auroc"].get(d, np.nan) for d in DIRECTIONS}
+            row |= {"setting_mae": m.get("setting_mae", np.nan),
+                    "setting_mae_keep": m.get("setting_mae_keep_current", np.nan)}
+            suggestions.append(row)
+            continue
+        target, horizon = key.removeprefix("y.").split("@")
+        row = {"target": target, "horizon_min": int(horizon) / 60, "n": m["n"]}
+        if "prevalence" in m:
+            alerts = next(k for k in m["model"] if k.startswith("sensitivity@"))
+            row |= {"prevalence": m["prevalence"], "auroc": m["model"]["auroc"],
+                    "auprc": m["model"]["auprc"], "sens@alerts": m["model"][alerts],
+                    "auroc_baseline": m["baseline_map_already_low"]["auroc"],
+                    "auroc_onset": m.get("onset", {}).get("model", {}).get("auroc", np.nan),
+                    "ece": m["calibration"]["ece"]}
+            events.append(row)
+        else:
+            model, base = m["model"], m["baseline_persistence"]
+            interval = m.get("interval", {})
+            row |= {"mae": model["mae"], "rmse": model["rmse"], "rmse_persistence": base["rmse"],
+                    "skill": 1 - model["rmse"] / base["rmse"],
+                    "coverage": interval.get("coverage", np.nan), "width": interval.get("mean_width", np.nan),
+                    "coverage_rmse_band": interval.get("rmse_band_coverage", np.nan)}
+            values.append(row)
+    return {"value forecasts": pd.DataFrame(values), "event forecasts": pd.DataFrame(events),
+            "suggestions": pd.DataFrame(suggestions)}
+
+
 def suggester(s: Suggester, rows: pd.DataFrame) -> dict:
     direction, new = label_columns(s.drug)
     y = rows[direction].to_numpy()
