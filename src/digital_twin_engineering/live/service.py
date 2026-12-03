@@ -20,9 +20,12 @@ Measurements written, all tagged with the case:
   (tags signal, horizon)
 - fidelity: Varvel metrics of each expert against the pump's Ce and the measured
   BIS and MAP, over the last window and the whole case (tags expert, signal, window)
+- sensor_fault: the twin's sensor fault flags (see faults.py), every second, one
+  bool field `<channel>.<fault>` each
 - deviation: measured value minus the 1-min forecast made a minute earlier; flagged
   when larger than `deviation_k` test RMSEs with no target change in the last
-  2 minutes (an unexplained deviation, such as the first incision). At k = 3 about
+  2 minutes and no sensor fault on its channel in the last minute (an unexplained
+  deviation, such as the first incision). At k = 3 about
   1.5% of decision points are flagged per signal on test patients; in the 5 min
   after incision 5% for HR, but hardly more than elsewhere for BIS and MAP.
 """
@@ -63,6 +66,7 @@ VITALS = (
 EXPERT_SIGNALS = ("bis", "map", "hr", "propofol_ce", "remifentanil_ce")
 REFERENCE_FRESH_S = 5  # as verification
 CHANGE_LOOKBACK_S = 120
+FAULT_LOOKBACK_S = 60  # a deviation this soon after a sensor fault on its channel is the sensor's
 INTERVAL_Z = 1.96  # forecast intervals: 95% if the errors were normal
 SETTINGS = ("propofol_target", "remifentanil_target")
 
@@ -75,6 +79,7 @@ class Case:
     pending: deque = field(default_factory=deque)  # (due t, horizon, forecasts, persistence, intervals)
     errors: dict = field(default_factory=dict)  # (signal, horizon) -> [(model, persistence)]
     pairs: dict = field(default_factory=dict)  # (expert, signal) -> [(t, reference, expert)]
+    last_fault: dict[str, float] = field(default_factory=dict)  # channel -> last t with a fault flag
 
 
 def from_run(run: str, sink, alert_threshold: float | None = None, **kwargs) -> "TwinService":
@@ -161,7 +166,13 @@ class TwinService:
         row = case.twin.buffer[-1]
         at = case.start + t
         tags = {"case": str(caseid)}
-        points = [Point("vitals", tags, {k: row[k] for k in VITALS if k in row}, at)]
+        points = [
+            Point("vitals", tags, {k: row[k] for k in VITALS if k in row}, at),
+            Point("sensor_fault", tags, case.twin.faults, at),
+        ]
+        for name, raised in case.twin.faults.items():
+            if raised:
+                case.last_fault[name.split(".")[0]] = t
         for runner in case.twin.runners:
             name = runner.expert.name
             fields = {s: row[f"{name}.{s}"] for s in EXPERT_SIGNALS if f"{name}.{s}" in row}
@@ -259,11 +270,13 @@ class TwinService:
                     continue
                 residual = now[s] - earlier[f"{s}@60"]
                 threshold = self.deviation_k * self.rmse_1min.get(s, np.inf)
+                fault = t - case.last_fault.get(TARGETS[s].channel, -np.inf) <= FAULT_LOOKBACK_S
                 fields = {
                     "residual": residual,
                     "threshold": threshold,
                     "target_changed": changed,
-                    "flagged": bool(abs(residual) > threshold and not changed),
+                    "sensor_fault": fault,
+                    "flagged": bool(abs(residual) > threshold and not changed and not fault),
                 }
                 points.append(Point("deviation", tags | {"signal": s}, fields, at))
         return points

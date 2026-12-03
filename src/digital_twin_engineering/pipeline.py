@@ -97,16 +97,21 @@ def train(config: Config, cohort: Cohort, run: str, jobs: int = 16) -> Path:
     return out
 
 
+def run_test_cases(run: str) -> tuple[Config, list[int]]:
+    """A training run's config and held-out test cases."""
+    out = MODELS_DIR / run
+    config = Config.from_dict(json.loads((out / "config.json").read_text())["config"])
+    return config, json.loads((out / "test_cases.json").read_text())
+
+
 def evaluate(run: str, perturbed: bool = False, jobs: int = 16) -> dict:
     """Re-evaluate a training run's models on its held-out test cases with today's
     evaluation code, through sensor faults with `perturbed`. Same shape as one
     test set ("clean" or "perturbed") of the run's metrics.json."""
-    out = MODELS_DIR / run
-    config = Config.from_dict(json.loads((out / "config.json").read_text())["config"])
+    config, caseids = run_test_cases(run)
     if perturbed and config.perturbation is None:
         raise ValueError(f"run {run} was trained without a perturbation")
-    models = joblib.load(out / "models.joblib")
-    caseids = json.loads((out / "test_cases.json").read_text())
+    models = joblib.load(MODELS_DIR / run / "models.joblib")
     rows = dataset.build(caseids, config, perturbed, jobs)
 
     metrics: dict = {}

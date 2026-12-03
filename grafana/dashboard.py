@@ -4,7 +4,8 @@
 
 Panels follow the demo script in the project plan: vitals with the twin's
 forecasts drawn where they come due, the hypotension warning, estimated drug
-concentrations against the pumps', suggestions, fidelity and deviations.
+concentrations against the pumps', suggestions, fidelity and deviations, and the
+sensor faults behind readings not to trust.
 """
 
 import json
@@ -102,6 +103,36 @@ def band(field: str, label: str, where: str = "") -> tuple[list[str], list[dict]
         },
     ]
     return [series("forecast", f"{field}_lo", lo, where), series("forecast", f"{field}_hi", hi, where)], overrides
+
+
+def fault(field: str, label: str) -> str:
+    """A Flux query for one sensor fault flag of the selected case as 0/1, raised
+    in a window if it was raised at any time in it."""
+    return (
+        'from(bucket: "twin") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n'
+        f'  |> filter(fn: (r) => r._measurement == "sensor_fault" and r.case == "${{case}}" and r._field == "{field}")\n'
+        "  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n"
+        f'  |> keep(columns: ["_time", "_value"]) |> rename(columns: {{_value: "{label}"}})'
+    )
+
+
+def state_timeline(title, queries, pos):
+    return {
+        "type": "state-timeline",
+        "title": title,
+        "datasource": DS,
+        "gridPos": pos,
+        "targets": [{"refId": chr(65 + i), "query": q, "datasource": DS} for i, q in enumerate(queries)],
+        "fieldConfig": {
+            "defaults": {
+                "color": {"mode": "thresholds"},
+                "thresholds": {"mode": "absolute", "steps": [{"color": "transparent", "value": None}, {"color": "red", "value": 1}]},
+                "mappings": [{"type": "value", "options": {"0": {"text": "ok"}, "1": {"text": "fault"}}}],
+            },
+            "overrides": [],
+        },
+        "options": {"showValue": "never", "mergeValues": True, "rowHeight": 0.8, "legend": {"showLegend": False}},
+    }
 
 
 def pos(x, y, w=12, h=8):
@@ -212,6 +243,22 @@ panels = [
         table("fidelity", ["expert", "signal"], 'r.window == "case"'),
         pos(0, 40, 24, 9),
     ),
+    state_timeline(
+        "Sensor faults: readings not to trust",
+        [
+            fault("map.arterial_line", "Arterial line (flush, zeroing, damped)"),
+            fault("map.signal_lost", "MAP lost"),
+            fault("map.frozen", "MAP frozen"),
+            fault("bis.poor_signal", "BIS poor signal (SQI < 50)"),
+            fault("bis.signal_lost", "BIS lost"),
+            fault("bis.frozen", "BIS frozen"),
+            fault("hr.signal_lost", "HR lost"),
+            fault("hr.frozen", "HR frozen"),
+            fault("spo2.signal_lost", "SpO2 lost"),
+            fault("etco2.signal_lost", "EtCO2 lost"),
+        ],
+        pos(0, 49, 24, 9),
+    ),
 ]
 
 dashboard = {
@@ -243,6 +290,17 @@ dashboard = {
                 "query": 'from(bucket: "twin") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n'
                 '  |> filter(fn: (r) => r._measurement == "deviation" and r.case == "${case}" and r._field == "flagged" and r._value == true)\n'
                 '  |> map(fn: (r) => ({_time: r._time, _value: "deviation: " + r.signal}))',
+            },
+            {
+                "name": "Arterial line fault",
+                "datasource": DS,
+                "enable": True,
+                "iconColor": "purple",
+                # one mark where each fault starts
+                "query": 'from(bucket: "twin") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n'
+                '  |> filter(fn: (r) => r._measurement == "sensor_fault" and r.case == "${case}" and r._field == "map.arterial_line")\n'
+                '  |> toInt() |> difference() |> filter(fn: (r) => r._value == 1)\n'
+                '  |> map(fn: (r) => ({_time: r._time, _value: "arterial line fault: MAP not to trust"}))',
             },
             {
                 "name": "Hypotension alert",

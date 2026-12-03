@@ -5,7 +5,8 @@ Every grid step the twin
    (channels.to_grid semantics, one step at a time; pump volumes go through the
    same DoseCounter as offline),
 2. steps every expert with this step's doses (experts.Runner, as offline),
-3. at each decision point, computes features over its rolling buffer
+3. flags sensor faults in the grid row (faults.FaultDetector, as offline),
+4. at each decision point, computes features over its rolling buffer
    (features.window_features), runs the forecasters and then the suggesters.
 
 So at a decision point it sees exactly the features the offline rows hold for that
@@ -25,6 +26,7 @@ from .. import experts
 from ..channels import CHANNELS, STALENESS, DoseCounter, resolve
 from ..config import Config
 from ..experts.anesthesim import TCI_DRUGS
+from ..faults import FaultDetector
 from ..features import covariate_features, phase_features, window_features
 from ..patients import Covariates
 
@@ -70,6 +72,8 @@ class Twin:
         ]
         longest = round(max(config.features.windows_s) / config.step_s)
         self.buffer: deque[dict[str, float]] = deque(maxlen=longest + 1)
+        self.detector = FaultDetector(config.step_s)
+        self.faults: dict[str, bool] = {}  # this grid step's sensor fault flags
         self.t: float | None = None
 
     def observe(self, track: str, t: float, value: float) -> None:
@@ -92,6 +96,7 @@ class Twin:
         decision at decision points, else None."""
         self.t = t
         row = self._grid_row(t)
+        self.faults = self.detector.step(t, row)
         for runner in self.runners:
             for k, v in runner.step(row).items():
                 row[f"{runner.expert.name}.{k}"] = v

@@ -107,6 +107,7 @@ Each step needs more data and time than the one before.
    uv run dte dataset configs/default.yaml cohorts/tiva-artline.yaml --perturbed
    uv run dte train configs/default.yaml cohorts/tiva-artline.yaml --run lean
    uv run dte evaluate lean                                    # test metrics as tables (--perturbed, --out)
+   uv run dte faults lean                                      # how often each sensor fault is flagged
    uv run dte replay 17 --run lean                             # a test patient through the twin
    uv run dte verify configs/default.yaml cohorts/tiva-artline.yaml   # experts vs pumps and vitals
    uv run dte effects --run lean                               # what-ifs vs the clinicians' changes
@@ -161,8 +162,10 @@ The dashboard shows each forecast where it comes due, drawn dashed over what was
 its 95% interval (from the run's quantile models; runs trained without them get forecast ±1.96 test
 RMSEs instead, and the forecast-fidelity table shows how often the measurement fell inside); the
 hypotension risk and alerts; estimated drug concentrations against the pumps'; the suggestions with
-their expected effects; unexplained deviations; and fidelity so far. Runs trained before the alert
-threshold was saved (`fifth` and older) need `ALERT_THRESHOLD=0.575`. After editing
+their expected effects; unexplained deviations; fidelity so far; and sensor faults (lost, frozen,
+arterial line flushed or damped, poor BIS signal), with a purple mark where an arterial-line fault
+starts. Runs trained before the alert threshold was saved (`fifth` and older) need
+`ALERT_THRESHOLD=0.575`. After editing
 `grafana/dashboard.py`, run it to regenerate `grafana/dashboards/twin.json`.
 
 ## Status

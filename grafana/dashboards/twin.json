@@ -36,6 +36,16 @@
         "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"deviation\" and r.case == \"${case}\" and r._field == \"flagged\" and r._value == true)\n  |> map(fn: (r) => ({_time: r._time, _value: \"deviation: \" + r.signal}))"
       },
       {
+        "name": "Arterial line fault",
+        "datasource": {
+          "type": "influxdb",
+          "uid": "influx-twin"
+        },
+        "enable": true,
+        "iconColor": "purple",
+        "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"map.arterial_line\")\n  |> toInt() |> difference() |> filter(fn: (r) => r._value == 1)\n  |> map(fn: (r) => ({_time: r._time, _value: \"arterial line fault: MAP not to trust\"}))"
+      },
+      {
         "name": "Hypotension alert",
         "datasource": {
           "type": "influxdb",
@@ -933,6 +943,144 @@
       },
       "options": {
         "showHeader": true
+      }
+    },
+    {
+      "type": "state-timeline",
+      "title": "Sensor faults: readings not to trust",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influx-twin"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"map.arterial_line\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"Arterial line (flush, zeroing, damped)\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "B",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"map.signal_lost\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"MAP lost\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "C",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"map.frozen\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"MAP frozen\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "D",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"bis.poor_signal\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"BIS poor signal (SQI < 50)\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "E",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"bis.signal_lost\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"BIS lost\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "F",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"bis.frozen\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"BIS frozen\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "G",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"hr.signal_lost\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"HR lost\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "H",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"hr.frozen\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"HR frozen\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "I",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"spo2.signal_lost\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"SpO2 lost\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        },
+        {
+          "refId": "J",
+          "query": "from(bucket: \"twin\") |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"sensor_fault\" and r.case == \"${case}\" and r._field == \"etco2.signal_lost\")\n  |> toInt() |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"]) |> rename(columns: {_value: \"EtCO2 lost\"})",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influx-twin"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "ok"
+                },
+                "1": {
+                  "text": "fault"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        }
       }
     }
   ]

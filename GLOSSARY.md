@@ -81,8 +81,12 @@ A warning the twin raises when its probability of a hypotension event within 5 m
 _Avoid_: Alarm (monitors raise alarms on current values)
 
 **Unexplained deviation**:
-A vital that departs from what the twin forecast a minute earlier by much more than its usual error, with no target change shortly before; the response to the first incision is the typical one.
+A vital that departs from what the twin forecast a minute earlier by much more than its usual error, with no target change or sensor fault shortly before; the response to the first incision is the typical one.
 _Avoid_: Anomaly, outlier
+
+**Sensor fault**:
+A stretch of a channel's readings not to trust because of the sensor, not the patient: the signal lost, a value frozen, the arterial line flushed, zeroed or damped, or a BIS with poor signal quality. The twin flags them by fixed rules and keeps forecasting from the readings as they are.
+_Avoid_: Artefact (that is one kind), simulated sensor faults (the training-time `Perturbation`)
 
 **Replay**:
 Feeding a recorded case to the twin record by record, in real time or faster, as if it were happening live.
