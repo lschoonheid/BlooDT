@@ -58,6 +58,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out", help="also write the full metrics to this JSON file")
     p.add_argument("-j", "--jobs", type=int, default=16)
 
+    p = sub.add_parser("faults", help="how often each sensor fault flag is raised on a run's test cases")
+    p.add_argument("run", nargs="?", default="lean", help="the training run under models/ (default lean)")
+    p.add_argument("--perturbed", action="store_true", help="through simulated sensor faults")
+    p.add_argument("-j", "--jobs", type=int, default=16)
+
     p = sub.add_parser("replay", help="replay a case through the twin with a trained run's models")
     p.add_argument("caseid", type=int)
     p.add_argument("--run", required=True, help="the training run under models/")
@@ -132,6 +137,13 @@ def main(argv: list[str] | None = None) -> None:
                 if len(table):  # columns a run has no models for (e.g. intervals) left out
                     table = table.dropna(axis=1, how="all")
                     print(f"\n{title}\n{table.to_string(index=False, float_format='{:.3f}'.format)}")
+        case "faults":
+            from . import faults
+
+            config, caseids = pipeline.run_test_cases(args.run)
+            per_case = faults.run(caseids, config, args.perturbed, args.jobs)
+            print(f"run {args.run}: {per_case.caseid.nunique()} {'perturbed' if args.perturbed else 'clean'} test cases")
+            print(faults.summary(per_case).to_string(index=False, float_format="{:.3f}".format))
         case "replay":
             from .live import replayer
 
