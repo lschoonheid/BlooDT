@@ -106,6 +106,7 @@ Each step needs more data and time than the one before.
    uv run dte dataset configs/default.yaml cohorts/tiva-artline.yaml
    uv run dte dataset configs/default.yaml cohorts/tiva-artline.yaml --perturbed
    uv run dte train configs/default.yaml cohorts/tiva-artline.yaml --run lean
+   uv run dte evaluate lean                                    # test metrics as tables (--perturbed, --out)
    uv run dte replay 17 --run lean                             # a test patient through the twin
    uv run dte verify configs/default.yaml cohorts/tiva-artline.yaml   # experts vs pumps and vitals
    uv run dte effects --run lean                               # what-ifs vs the clinicians' changes

@@ -54,3 +54,16 @@ def test_service_interval_prefers_model_then_rmse():
     half = service.INTERVAL_Z * 5.0
     assert svc._interval({"bis@300": 40.0}, "bis", 300) == (40.0 - half, 40.0 + half)
     assert svc._interval({"bis@60": 40.0}, "bis", 60) is None
+
+
+def test_summary_tables():
+    train, test = rows(2000, 0), rows(500, 1)
+    with_interval = forecasting.fit(train, "bis", 300, PARAMS, interval=0.9)
+    without = forecasting.fit(train, "bis", 300, PARAMS)
+    for f, has_interval in ((with_interval, True), (without, False)):
+        tables = evaluation.summary({f.column: evaluation.forecaster(f, test)})
+        values = tables["value forecasts"].iloc[0]
+        assert values.target == "bis" and values.horizon_min == 5
+        assert np.isclose(values.skill, 1 - values.rmse / values.rmse_persistence)
+        assert np.isfinite(values.coverage) == has_interval
+        assert tables["event forecasts"].empty and tables["suggestions"].empty

@@ -1,10 +1,12 @@
 """`dte`: the pipeline's command line. Run `uv run dte --help`."""
 
 import argparse
+import json
 import math
 import os
 import sys
 import time
+from pathlib import Path
 
 import pandas as pd
 
@@ -50,6 +52,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--run", required=True, help="name of the output folder under models/")
     p.add_argument("-j", "--jobs", type=int, default=16)
 
+    p = sub.add_parser("evaluate", help="re-evaluate a trained run's models on its test cases")
+    p.add_argument("run", nargs="?", default="lean", help="the training run under models/ (default lean)")
+    p.add_argument("--perturbed", action="store_true", help="through simulated sensor faults")
+    p.add_argument("--out", help="also write the full metrics to this JSON file")
+    p.add_argument("-j", "--jobs", type=int, default=16)
+
     p = sub.add_parser("replay", help="replay a case through the twin with a trained run's models")
     p.add_argument("caseid", type=int)
     p.add_argument("--run", required=True, help="the training run under models/")
@@ -73,7 +81,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--influx-org", default=os.environ.get("INFLUX_ORG", "twin"))
     p.add_argument("--influx-bucket", default=os.environ.get("INFLUX_BUCKET", "twin"))
     p.add_argument(
-        "--alert-threshold", type=float, default=float(os.environ["ALERT_THRESHOLD"]) if os.environ.get("ALERT_THRESHOLD") else None,
+        "--alert-threshold",
+        type=float,
+        default=float(os.environ["ALERT_THRESHOLD"]) if os.environ.get("ALERT_THRESHOLD") else None,
         help="5-min hypotension probability that alerts (default: the run's 10%%-alert-rate threshold)",
     )
     p.add_argument("--deviation-k", type=float, default=3.0, help="flag residuals over k test RMSEs")
@@ -111,6 +121,17 @@ def main(argv: list[str] | None = None) -> None:
         case "train":
             out = pipeline.train(Config.from_yaml(args.config), base, args.run, args.jobs)
             print(f"models and metrics -> {out}")
+        case "evaluate":
+            from . import evaluation
+
+            metrics = pipeline.evaluate(args.run, args.perturbed, args.jobs)
+            if args.out:
+                Path(args.out).write_text(json.dumps(metrics, indent=2, default=float))
+            print(f"run {args.run}, {'perturbed' if args.perturbed else 'clean'} test cases")
+            for title, table in evaluation.summary(metrics).items():
+                if len(table):  # columns a run has no models for (e.g. intervals) left out
+                    table = table.dropna(axis=1, how="all")
+                    print(f"\n{title}\n{table.to_string(index=False, float_format='{:.3f}'.format)}")
         case "replay":
             from .live import replayer
 
@@ -125,8 +146,11 @@ def main(argv: list[str] | None = None) -> None:
 
             config, _ = replayer.load_run(args.run)
             start = math.floor(time.time()) if args.start is None else args.start
-            print(f"case {args.caseid}: case time 0 is epoch {start:.0f} "
-                  f"(Grafana: ?from={start * 1000:.0f}&to=now%2B6h&var-case={args.caseid})", flush=True)
+            print(
+                f"case {args.caseid}: case time 0 is epoch {start:.0f} "
+                f"(Grafana: ?from={start * 1000:.0f}&to=now%2B6h&var-case={args.caseid})",
+                flush=True,
+            )
             replayer.replay_mqtt(args.caseid, config, args.host, args.port, args.speed, start, args.until)
         case "serve":
             from .live import influx, service

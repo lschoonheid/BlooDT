@@ -97,6 +97,27 @@ def train(config: Config, cohort: Cohort, run: str, jobs: int = 16) -> Path:
     return out
 
 
+def evaluate(run: str, perturbed: bool = False, jobs: int = 16) -> dict:
+    """Re-evaluate a training run's models on its held-out test cases with today's
+    evaluation code, through sensor faults with `perturbed`. Same shape as one
+    test set ("clean" or "perturbed") of the run's metrics.json."""
+    out = MODELS_DIR / run
+    config = Config.from_dict(json.loads((out / "config.json").read_text())["config"])
+    if perturbed and config.perturbation is None:
+        raise ValueError(f"run {run} was trained without a perturbation")
+    models = joblib.load(out / "models.joblib")
+    caseids = json.loads((out / "test_cases.json").read_text())
+    rows = dataset.build(caseids, config, perturbed, jobs)
+
+    metrics: dict = {}
+    for f in models["forecasters"]:
+        metrics[f.column] = evaluation.forecaster(f, rows)
+        rows[f.output] = f.predict(rows)  # the suggesters' inputs
+    for s in models["suggesters"]:
+        metrics[f"suggest.{s.drug}"] = evaluation.suggester(s, rows)
+    return metrics
+
+
 def _json(o):
     if isinstance(o, np.generic):
         return o.item()
